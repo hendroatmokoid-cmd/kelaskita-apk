@@ -1,0 +1,38 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Hanya pengguna yang sudah terautentikasi via Firebase Authentication
+    // (Guru via NISP, Siswa via NISN, atau Developer via email) yang dapat mengakses data.
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    match /users/{userId} {
+      allow read, write: if isSignedIn();
+    }
+
+    match /subjects/{subjectId} {
+      allow read, write: if isSignedIn();
+    }
+
+    match /materials/{materialId} {
+      allow read, write: if isSignedIn();
+    }
+
+    match /quizzes/{quizId} {
+      allow read, write: if isSignedIn();
+    }
+
+    match /material_logs/{logId} {
+      allow read, write: if isSignedIn();
+    }
+
+    match /quiz_submissions/{submissionId} {
+      allow read, write: if isSignedIn();
+    }
+
+    match /notifications/{notifId} {
+      allow read, write: if isSignedIn();
+    }
+  }
+}

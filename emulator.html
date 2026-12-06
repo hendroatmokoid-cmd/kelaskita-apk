@@ -1,0 +1,478 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>KelasKita — Emulator APK Android Interaktif</title>
+  <style>
+    :root {
+      --bg: #0B1120;
+      --panel: #111827;
+      --border: #1F2937;
+      --text: #F8FAFC;
+      --muted: #94A3B8;
+      --blue: #2563EB;
+      --emerald: #059669;
+      --amber: #D97706;
+      --red: #DC2626;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: 'Segoe UI', system-ui, sans-serif;
+      background: radial-gradient(circle at top, #172554 0%, #0B1120 62%);
+      color: var(--text);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* TOP EMULATOR CONTROL BAR */
+    .emu-topbar {
+      background: rgba(15, 23, 42, 0.92);
+      backdrop-filter: blur(10px);
+      border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+      padding: 10px 18px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      position: sticky;
+      top: 0;
+      z-index: 100;
+    }
+    .emu-brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .emu-logo {
+      width: 38px;
+      height: 38px;
+      border-radius: 11px;
+      background: linear-gradient(135deg, #2563EB, #7C3AED);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 20px;
+    }
+    .emu-brand h1 { margin: 0; font-size: 16px; font-weight: 800; }
+    .emu-brand p { margin: 0; font-size: 11.5px; color: var(--muted); }
+
+    .emu-controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    .ctrl-group {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      background: rgba(30, 41, 59, 0.85);
+      border: 1px solid rgba(148, 163, 184, 0.2);
+      padding: 4px 6px;
+      border-radius: 10px;
+    }
+    .ctrl-label {
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--muted);
+      padding: 0 4px;
+    }
+    .emu-btn {
+      border: none;
+      background: #1E293B;
+      color: #E2E8F0;
+      padding: 6px 11px;
+      border-radius: 7px;
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: background 0.15s, transform 0.1s;
+    }
+    .emu-btn:hover { background: #334155; }
+    .emu-btn:active { transform: scale(0.97); }
+    .emu-btn.active { background: var(--blue); color: #fff; }
+    .emu-btn.warn { background: #92400E; color: #FEF3C7; }
+    .emu-btn.warn:hover { background: var(--amber); color: #fff; }
+    .emu-btn.danger { background: #7F1D1D; color: #FEE2E2; }
+    .emu-btn.danger:hover { background: var(--red); color: #fff; }
+
+    /* STAGE */
+    .emu-stage {
+      flex: 1;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-start;
+      justify-content: center;
+      gap: 28px;
+      padding: 22px 18px 34px;
+    }
+
+    .device-col {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+    }
+    .device-caption {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      background: rgba(30, 41, 59, 0.9);
+      border: 1px solid rgba(148, 163, 184, 0.22);
+      padding: 6px 14px;
+      border-radius: 99px;
+      font-size: 12.5px;
+      font-weight: 700;
+    }
+    .live-dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: #10B981;
+      box-shadow: 0 0 8px #10B981;
+    }
+
+    /* ANDROID PHONE BEZEL */
+    .android-phone {
+      width: 392px;
+      height: 780px;
+      background: #0F172A;
+      border-radius: 42px;
+      padding: 12px;
+      box-shadow:
+        0 25px 60px rgba(0, 0, 0, 0.65),
+        inset 0 0 0 2px rgba(255, 255, 255, 0.14),
+        0 0 0 3px #1E293B;
+      display: flex;
+      flex-direction: column;
+      position: relative;
+      transition: width 0.25s;
+    }
+    .android-phone.wide {
+      width: 430px;
+      height: 810px;
+    }
+    .phone-screen {
+      flex: 1;
+      background: #F1F5F9;
+      border-radius: 31px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      position: relative;
+    }
+
+    /* ANDROID STATUS BAR */
+    .android-statusbar {
+      height: 30px;
+      background: #172554;
+      color: #fff;
+      padding: 0 18px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11.5px;
+      font-weight: 700;
+      user-select: none;
+      position: relative;
+      flex-shrink: 0;
+    }
+    .camera-punch {
+      width: 12px;
+      height: 12px;
+      border-radius: 50%;
+      background: #020617;
+      border: 1.5px solid #334155;
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      transform: translate(-50%, -50%);
+    }
+    .sb-notif-pill {
+      background: #EF4444;
+      color: #fff;
+      padding: 1px 6px;
+      border-radius: 99px;
+      font-size: 10px;
+      margin-left: 6px;
+      cursor: pointer;
+      display: none;
+      animation: pulseBadge 1.2s infinite;
+    }
+    .sb-notif-pill.show { display: inline-block; }
+    @keyframes pulseBadge {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.6; }
+    }
+
+    .phone-iframe {
+      flex: 1;
+      width: 100%;
+      border: none;
+      background: #F1F5F9;
+    }
+
+    /* ANDROID NAVIGATION BAR */
+    .android-navbar {
+      height: 36px;
+      background: #0F172A;
+      display: flex;
+      align-items: center;
+      justify-content: space-around;
+      flex-shrink: 0;
+    }
+    .anav-btn {
+      border: none;
+      background: transparent;
+      color: #CBD5E1;
+      font-size: 15px;
+      width: 56px;
+      height: 28px;
+      border-radius: 99px;
+      cursor: pointer;
+    }
+    .anav-btn:hover { background: rgba(255, 255, 255, 0.1); color: #fff; }
+
+    /* QUICK GUIDE FOOTER */
+    .emu-footer {
+      max-width: 920px;
+      margin: 0 auto 24px;
+      padding: 12px 18px;
+      background: rgba(15, 23, 42, 0.78);
+      border: 1px solid rgba(148, 163, 184, 0.18);
+      border-radius: 14px;
+      font-size: 12.5px;
+      color: #CBD5E1;
+      line-height: 1.6;
+    }
+    .emu-footer b { color: #fff; }
+    .time-indicator {
+      font-size: 11.5px;
+      color: #FCD34D;
+      font-weight: 700;
+      padding: 0 6px;
+    }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <header class="emu-topbar">
+    <div class="emu-brand">
+      <div class="emu-logo">📱</div>
+      <div>
+        <h1>KelasKita — Emulator APK Android</h1>
+        <p>Uji coba real-time Guru ↔ Siswa, Notifikasi Android, Editor Word &amp; Batas Waktu Soal</p>
+      </div>
+    </div>
+
+    <div class="emu-controls">
+      <div class="ctrl-group">
+        <span class="ctrl-label">Mode:</span>
+        <button type="button" class="emu-btn active" id="btn-mode-dual">📱📱 Dual HP (Guru &amp; Siswa)</button>
+        <button type="button" class="emu-btn" id="btn-mode-single">📱 Single HP (Login Awal)</button>
+      </div>
+
+      <div class="ctrl-group">
+        <span class="ctrl-label">Simulasi Waktu:</span>
+        <button type="button" class="emu-btn warn" id="btn-plus-1h">+1 Jam</button>
+        <button type="button" class="emu-btn warn" id="btn-plus-8h" title="Uji soal melewati batas 8 jam -> Peringatan & Nilai 0">+8 Jam (Uji Deadline)</button>
+        <button type="button" class="emu-btn" id="btn-reset-time">Reset Jam</button>
+        <span class="time-indicator" id="time-offset-badge">Waktu Nyata</span>
+      </div>
+
+      <button type="button" class="emu-btn danger" id="btn-reset-demo">🔄 Reset Demo</button>
+    </div>
+  </header>
+
+  <main class="emu-stage" id="emu-stage">
+    <!-- HP 1: GURU / SINGLE -->
+    <div class="device-col" id="col-phone-1">
+      <div class="device-caption">
+        <span class="live-dot"></span>
+        <span id="caption-1">HP Android 1 — Guru (Firebase Cloud: aplikasi-guru-siswa)</span>
+      </div>
+      <div class="android-phone" id="phone-frame-1">
+        <div class="phone-screen">
+          <div class="android-statusbar">
+            <div>
+              <span class="sb-clock" id="clock-1">00:00</span>
+              <span class="sb-notif-pill" id="sb-notif-1" title="Buka Notifikasi">🔔 Baru</span>
+            </div>
+            <div class="camera-punch"></div>
+            <div>5G · 96% 🔋</div>
+          </div>
+          <iframe class="phone-iframe" id="iframe-1" src="app/src/main/assets/www/index.html?device=guru&role=guru&autologin=guru"></iframe>
+          <div class="android-navbar">
+            <button type="button" class="anav-btn" onclick="sendNavBack('iframe-1')" title="Kembali">◁</button>
+            <button type="button" class="anav-btn" onclick="reloadFrame('iframe-1')" title="Muat Ulang">○</button>
+            <button type="button" class="anav-btn" onclick="openNotifs('iframe-1')" title="Notifikasi">▢</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- HP 2: SISWA (KHUSUS MODE DUAL) -->
+    <div class="device-col" id="col-phone-2">
+      <div class="device-caption">
+        <span class="live-dot" style="background:#38BDF8;box-shadow:0 0 8px #38BDF8;"></span>
+        <span>HP Android 2 — Siswa (Firebase Cloud: aplikasi-guru-siswa)</span>
+      </div>
+      <div class="android-phone" id="phone-frame-2">
+        <div class="phone-screen">
+          <div class="android-statusbar">
+            <div>
+              <span class="sb-clock" id="clock-2">00:00</span>
+              <span class="sb-notif-pill" id="sb-notif-2" title="Buka Notifikasi">🔔 Baru</span>
+            </div>
+            <div class="camera-punch"></div>
+            <div>5G · 92% 🔋</div>
+          </div>
+          <iframe class="phone-iframe" id="iframe-2" src="app/src/main/assets/www/index.html?device=siswa&role=siswa&autologin=siswa"></iframe>
+          <div class="android-navbar">
+            <button type="button" class="anav-btn" onclick="sendNavBack('iframe-2')" title="Kembali">◁</button>
+            <button type="button" class="anav-btn" onclick="reloadFrame('iframe-2')" title="Muat Ulang">○</button>
+            <button type="button" class="anav-btn" onclick="openNotifs('iframe-2')" title="Notifikasi">▢</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <section class="emu-footer">
+    <b>Cara Mencoba Semua Fitur di Emulator Ini:</b><br/>
+    1. <b>Buat &amp; Kirim Materi / Soal:</b> Di HP Kiri (Guru), masuk tab <b>Buat Materi</b> atau <b>Buat Soal</b> → pilih/buat Mapel → tulis dengan editor ala MS Word → klik <b>Simpan &amp; Kirim ke Siswa (Kelas 8A)</b>. Perhatikan <b>HP Kanan (Siswa 8A) langsung menerima Notifikasi Android</b>!<br/>
+    2. <b>Pelacakan Real-Time Guru:</b> Di HP Kanan, buka Materi atau kerjakan Soal → lihat di HP Kiri tab <b>Pantau</b>, jam pembukaan &amp; nilai siswa langsung tercatat otomatis.<br/>
+    3. <b>Uji Peringatan &amp; Nilai Buruk (Lewat Batas Waktu):</b> Klik tombol <b>+8 Jam (Uji Deadline)</b> di atas → siswa yang belum mengerjakan langsung menerima <b>Notifikasi Peringatan Merah &amp; Nilai 0</b>!<br/>
+    4. <b>Uji Login Khusus Developer:</b> Klik <b>Single HP (Login Awal)</b> → ketuk ikon logo <b>🎓</b> di halaman login sebanyak <b>7 kali cepat</b> (atau tekan <b>Ctrl + Shift + D</b>) lalu masuk dengan email &amp; password Developer.
+  </section>
+
+  <script>
+    const STORAGE_PREFIX = "kelaskita_fs_v1_";
+    const iframe1 = document.getElementById("iframe-1");
+    const iframe2 = document.getElementById("iframe-2");
+    const col2 = document.getElementById("col-phone-2");
+    const frame1 = document.getElementById("phone-frame-1");
+    const caption1 = document.getElementById("caption-1");
+    const timeBadge = document.getElementById("time-offset-badge");
+
+    function getOffsetMs() {
+      const v = parseInt(localStorage.getItem(STORAGE_PREFIX + "time_offset_ms") || "0", 10);
+      return isNaN(v) ? 0 : v;
+    }
+
+    function updateClocks() {
+      const offset = getOffsetMs();
+      const d = new Date(Date.now() + offset);
+      const t = d.toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" });
+      document.getElementById("clock-1").textContent = t;
+      document.getElementById("clock-2").textContent = t;
+
+      if (offset === 0) {
+        timeBadge.textContent = "Waktu Nyata";
+      } else {
+        const hrs = (offset / 3600000).toFixed(1).replace(/\.0$/, "");
+        timeBadge.textContent = `+${hrs} Jam Disimulasikan`;
+      }
+    }
+    setInterval(updateClocks, 1000);
+    updateClocks();
+
+    function broadcastToFrames(msg) {
+      [iframe1, iframe2].forEach((fr) => {
+        try {
+          if (fr && fr.contentWindow) fr.contentWindow.postMessage(msg, "*");
+        } catch (e) {}
+      });
+    }
+
+    // Relay sinkronisasi antar 2 HP Android (bahkan pada protokol file://)
+    window.addEventListener("message", (ev) => {
+      if (!ev.data) return;
+      if (ev.data.type === "KELASKITA_DB_SYNC") {
+        broadcastToFrames(ev.data);
+      } else if (ev.data.type === "KELASKITA_ANDROID_NOTIF") {
+        const pillId = ev.data.device === "siswa" ? "sb-notif-2" : "sb-notif-1";
+        const pill = document.getElementById(pillId);
+        if (pill) {
+          pill.classList.add("show");
+          pill.onclick = () => {
+            pill.classList.remove("show");
+            openNotifs(ev.data.device === "siswa" ? "iframe-2" : "iframe-1");
+          };
+          setTimeout(() => pill.classList.remove("show"), 9000);
+        }
+      }
+    });
+
+    function sendNavBack(id) {
+      const fr = document.getElementById(id);
+      if (fr && fr.contentWindow) fr.contentWindow.postMessage({ type: "KELASKITA_NAV_BACK" }, "*");
+    }
+    function openNotifs(id) {
+      const fr = document.getElementById(id);
+      if (fr && fr.contentWindow) fr.contentWindow.postMessage({ type: "KELASKITA_OPEN_NOTIFS" }, "*");
+    }
+    function reloadFrame(id) {
+      const fr = document.getElementById(id);
+      if (fr) fr.src = fr.src;
+    }
+
+    // Mode Switcher
+    document.getElementById("btn-mode-dual").onclick = () => {
+      document.getElementById("btn-mode-dual").classList.add("active");
+      document.getElementById("btn-mode-single").classList.remove("active");
+      col2.classList.remove("hidden");
+      frame1.classList.remove("wide");
+      caption1.textContent = "HP Android 1 — Guru (Firebase Cloud: aplikasi-guru-siswa)";
+      iframe1.src = "app/src/main/assets/www/index.html?device=guru&role=guru&autologin=guru";
+      iframe2.src = "app/src/main/assets/www/index.html?device=siswa&role=siswa&autologin=siswa";
+    };
+
+    document.getElementById("btn-mode-single").onclick = () => {
+      document.getElementById("btn-mode-single").classList.add("active");
+      document.getElementById("btn-mode-dual").classList.remove("active");
+      col2.classList.add("hidden");
+      frame1.classList.add("wide");
+      caption1.textContent = "HP Android — Halaman Login & Daftar (Guru / Siswa / Rahasia Developer)";
+      sessionStorage.removeItem("kelaskita_session_single");
+      iframe1.src = "app/src/main/assets/www/index.html?device=single";
+    };
+
+    // Time Travel Simulation
+    function shiftTime(hours) {
+      const next = getOffsetMs() + hours * 3600 * 1000;
+      const key = STORAGE_PREFIX + "time_offset_ms";
+      localStorage.setItem(key, String(next));
+      localStorage.setItem(STORAGE_PREFIX + "_version", String(Date.now()));
+      updateClocks();
+      broadcastToFrames({ type: "KELASKITA_DB_SYNC", collection: "__time__", snapshot: { [key]: String(next) } });
+      broadcastToFrames({ type: "KELASKITA_TIME_SHIFT" });
+    }
+
+    document.getElementById("btn-plus-1h").onclick = () => shiftTime(1);
+    document.getElementById("btn-plus-8h").onclick = () => shiftTime(8);
+    document.getElementById("btn-reset-time").onclick = () => {
+      const key = STORAGE_PREFIX + "time_offset_ms";
+      localStorage.setItem(key, "0");
+      updateClocks();
+      broadcastToFrames({ type: "KELASKITA_DB_SYNC", collection: "__time__", snapshot: { [key]: "0" } });
+      broadcastToFrames({ type: "KELASKITA_TIME_SHIFT" });
+    };
+
+    document.getElementById("btn-reset-demo").onclick = () => {
+      if (!confirm("Reset seluruh data demo Emulator ke kondisi awal?")) return;
+      Object.keys(localStorage).forEach((k) => {
+        if (k.startsWith(STORAGE_PREFIX)) localStorage.removeItem(k);
+      });
+      sessionStorage.clear();
+      updateClocks();
+      iframe1.src = iframe1.src;
+      if (!col2.classList.contains("hidden")) iframe2.src = iframe2.src;
+    };
+  </script>
+</body>
+</html>
