@@ -1,0 +1,6 @@
+<resources>
+    <style name="Theme.KelasKita" parent="Theme.AppCompat.Light.NoActionBar">
+        <item name="android:statusBarColor">#1E3A8A</item>
+        <item name="android:navigationBarColor">#0F172A</item>
+    </style>
+</resources>

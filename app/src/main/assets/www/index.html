@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#1D4ED8" />
+  <title>KelasKita — Aplikasi Pembelajaran Guru &amp; Siswa</title>
+  <link rel="stylesheet" href="css/styles.css" />
+  <!-- Firebase SDK v10 Compat (App + Authentication + Cloud Firestore) -->
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+</head>
+<body>
+  <!-- Android Heads-Up Push Notification Container -->
+  <div id="android-notif-banner" class="android-notif-banner hidden" role="alert">
+    <div class="anb-icon" id="anb-icon">🔔</div>
+    <div class="anb-body">
+      <div class="anb-top">
+        <span class="anb-app">KelasKita</span>
+        <span class="anb-time" id="anb-time">Baru saja</span>
+      </div>
+      <div class="anb-title" id="anb-title">Notifikasi Baru</div>
+      <div class="anb-text" id="anb-text">Pesan notifikasi</div>
+    </div>
+    <button type="button" class="anb-close" id="anb-close" aria-label="Tutup">✕</button>
+  </div>
+
+  <!-- Toast ringan -->
+  <div id="toast-container" class="toast-container"></div>
+
+  <!-- Root Aplikasi -->
+  <div id="app" class="app-shell">
+    <div class="splash-loader">
+      <div class="splash-logo">🎓</div>
+      <h2>KelasKita</h2>
+      <p>Menghubungkan ke Firebase...</p>
+    </div>
+  </div>
+
+  <!-- Modal Global -->
+  <div id="modal-overlay" class="modal-overlay hidden">
+    <div class="modal-sheet" id="modal-sheet"></div>
+  </div>
+
+  <script src="js/firebase-config.js"></script>
+  <script src="js/firestore-service.js"></script>
+  <script src="js/word-editor.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,1050 @@
+/**
+ * KelasKita Firebase Service (Dual-Mode: Firebase Auth + Cloud Firestore, & Local Realtime Engine)
+ *
+ * Mekanisme Firebase Authentication (Tanpa OTP):
+ * - Guru (NISP)  -> otomatis dipetakan ke email internal: guru.<nisp>@kelaskita.app
+ * - Siswa (NISN) -> otomatis dipetakan ke email internal: siswa.<nisn>@kelaskita.app
+ * - Developer    -> email asli hendro84.kemasan@gmail.com
+ *
+ * Struktur Koleksi Firestore:
+ * - users             : Biodata Guru (guru_<nisp>) & Siswa (siswa_<nisn>)
+ * - subjects          : Daftar Mata Pelajaran
+ * - materials         : Materi Pelajaran (Rich Text HTML ala MS Word)
+ * - quizzes           : Paket Soal + Batas Waktu + Kunci Jawaban
+ * - material_logs     : Pelacakan kapan siswa membuka materi
+ * - quiz_submissions  : Pelacakan kapan siswa membuka, mengerjakan, mengumpulkan, atau terlambat
+ * - notifications     : Notifikasi Android real-time ke kelas tujuan / siswa
+ */
+(function (global) {
+  "use strict";
+
+  const STORAGE_PREFIX = "kelaskita_fs_v1_";
+  const COLLECTIONS = [
+    "users",
+    "subjects",
+    "materials",
+    "quizzes",
+    "material_logs",
+    "quiz_submissions",
+    "notifications"
+  ];
+
+  // Akun khusus developer (TIDAK ditampilkan di halaman login aplikasi)
+  const DEVELOPER_ACCOUNT = {
+    id: "dev_hendro84",
+    role: "developer",
+    email: "hendro84.kemasan@gmail.com",
+    passwordHash: "kemasan84",
+    namaLengkap: "Hendro Atmoko (Developer)",
+    createdAt: "2026-01-01T00:00:00.000Z"
+  };
+
+  const DEFAULT_CLASSES = [
+    "7A", "7B", "7C",
+    "8A", "8B", "8C",
+    "9A", "9B", "9C",
+    "X IPA 1", "X IPS 1", "XI IPA 1", "XII IPA 1"
+  ];
+
+  const DEFAULT_SUBJECTS = [
+    { id: "sub_mtk", name: "Matematika", color: "#2563EB", icon: "📐" },
+    { id: "sub_bind", name: "Bahasa Indonesia", color: "#DC2626", icon: "📚" },
+    { id: "sub_ipa", name: "IPA (Sains)", color: "#059669", icon: "🔬" },
+    { id: "sub_ips", name: "IPS", color: "#D97706", icon: "🌍" },
+    { id: "sub_bing", name: "Bahasa Inggris", color: "#7C3AED", icon: "🌐" },
+    { id: "sub_inf", name: "Informatika", color: "#0891B2", icon: "💻" }
+  ];
+
+  function sanitizeId(raw) {
+    return String(raw || "").trim().replace(/[^a-zA-Z0-9._-]/g, "");
+  }
+
+  function mapFirebaseAuthError(err) {
+    const code = (err && err.code) || "";
+    if (code === "auth/email-already-in-use") return "NISP/NISN ini sudah terdaftar. Silakan langsung Masuk Akun.";
+    if (code === "auth/weak-password") return "Password terlalu pendek. Minimal 6 karakter.";
+    if (code === "auth/user-not-found" || code === "auth/invalid-credential" || code === "auth/wrong-password") {
+      return "NISP/NISN atau Password tidak cocok. Pastikan sudah mendaftar terlebih dahulu.";
+    }
+    if (code === "auth/operation-not-allowed") {
+      return "Metode Sign-in 'Email/Password' belum diaktifkan di Firebase Authentication Console.";
+    }
+    if (code === "auth/operation-not-supported-in-this-environment") {
+      return "Buka Emulator menggunakan BUKA_EMULATOR.bat (http://localhost) agar Firebase Auth berjalan penuh.";
+    }
+    if (code === "auth/network-request-failed") {
+      return "Tidak ada koneksi internet untuk menghubungi Firebase.";
+    }
+    return (err && err.message) || "Terjadi kesalahan autentikasi Firebase.";
+  }
+
+  class KelasKitaService {
+    constructor() {
+      this.mode = "local"; // "cloud" | "local"
+      this.db = null;
+      this.auth = null;
+      this.projectId = null;
+      this.listeners = new Map();
+      this.lastVersion = "";
+      this.channel = null;
+      this.initialized = false;
+    }
+
+    nowMs() {
+      const offset = parseInt(localStorage.getItem(STORAGE_PREFIX + "time_offset_ms") || "0", 10);
+      return Date.now() + (isNaN(offset) ? 0 : offset);
+    }
+
+    nowISO() {
+      return new Date(this.nowMs()).toISOString();
+    }
+
+    getTimeOffsetMs() {
+      const offset = parseInt(localStorage.getItem(STORAGE_PREFIX + "time_offset_ms") || "0", 10);
+      return isNaN(offset) ? 0 : offset;
+    }
+
+    async init(deviceSlot = "main") {
+      if (this.initialized) return this.mode;
+
+      const cfg = global.getKelasKitaFirebaseConfig ? global.getKelasKitaFirebaseConfig() : null;
+      const isEmbeddedEmulator = global.self !== global.top;
+      const isFileProto = global.location && global.location.protocol === "file:";
+
+      if (cfg && typeof global.firebase !== "undefined" && global.firebase.firestore && global.firebase.auth) {
+        try {
+          const appName = "kelaskita_" + deviceSlot;
+          let fbApp = (global.firebase.apps || []).find((a) => a.name === appName);
+          if (!fbApp) {
+            fbApp = global.firebase.initializeApp(cfg, appName);
+          }
+          this.db = fbApp.firestore();
+          this.auth = fbApp.auth();
+          this.projectId = cfg.projectId;
+
+          // Di dalam Dual-Phone Emulator (iframe) atau file://, gunakan Persistence.NONE
+          // agar HP Guru & HP Siswa masing-masing punya sesi Firebase Auth independen!
+          if (isEmbeddedEmulator || isFileProto) {
+            await this.auth.setPersistence(global.firebase.auth.Auth.Persistence.NONE);
+          } else {
+            await this.auth.setPersistence(global.firebase.auth.Auth.Persistence.LOCAL);
+          }
+
+          this.mode = "cloud";
+          console.info("[KelasKita] Terhubung ke Firebase Auth & Cloud Firestore:", cfg.projectId);
+        } catch (err) {
+          console.warn("[KelasKita] Gagal inisialisasi Firebase Cloud, beralih ke Mode Lokal:", err);
+          this.mode = "local";
+        }
+      } else {
+        this.mode = "local";
+      }
+
+      if (this.mode === "local") {
+        this._ensureSeedData();
+        this._setupLocalRealtimeSync();
+      }
+
+      this.initialized = true;
+      return this.mode;
+    }
+
+    async waitForAuthUser() {
+      if (this.mode !== "cloud" || !this.auth) return null;
+      return new Promise((resolve) => {
+        const unsub = this.auth.onAuthStateChanged((u) => {
+          unsub();
+          resolve(u || null);
+        });
+      });
+    }
+
+    async ensureCloudDefaults() {
+      if (this.mode !== "cloud" || !this.db) return;
+      try {
+        const snap = await this.db.collection("subjects").limit(1).get();
+        if (snap.empty) {
+          const batch = this.db.batch();
+          DEFAULT_SUBJECTS.forEach((s) => {
+            batch.set(this.db.collection("subjects").doc(s.id), { ...s, createdBy: "system" });
+          });
+          await batch.commit();
+        }
+      } catch (e) {
+        console.warn("[KelasKita] Gagal seed mata pelajaran default ke Cloud:", e);
+      }
+    }
+
+    _setupLocalRealtimeSync() {
+      try {
+        if (typeof BroadcastChannel !== "undefined") {
+          this.channel = new BroadcastChannel("kelaskita_firestore_sync");
+          this.channel.onmessage = (ev) => {
+            const col = ev.data && ev.data.collection;
+            this._notifyLocalListeners(col);
+          };
+        }
+      } catch (e) {}
+
+      global.addEventListener("storage", (ev) => {
+        if (ev.key && ev.key.startsWith(STORAGE_PREFIX)) {
+          const col = ev.key.replace(STORAGE_PREFIX, "");
+          this._notifyLocalListeners(col);
+        }
+      });
+
+      global.addEventListener("message", (ev) => {
+        if (ev.data && ev.data.type === "KELASKITA_DB_SYNC") {
+          if (ev.data.snapshot) {
+            Object.keys(ev.data.snapshot).forEach((k) => {
+              localStorage.setItem(k, ev.data.snapshot[k]);
+            });
+          }
+          this._notifyLocalListeners(ev.data.collection || "ALL");
+        }
+      });
+
+      this.lastVersion = localStorage.getItem(STORAGE_PREFIX + "_version") || "";
+      setInterval(() => {
+        const cur = localStorage.getItem(STORAGE_PREFIX + "_version") || "";
+        if (cur !== this.lastVersion) {
+          this.lastVersion = cur;
+          this._notifyLocalListeners("ALL");
+        }
+      }, 1000);
+    }
+
+    _broadcastChange(collectionName) {
+      const ver = String(Date.now()) + "_" + Math.random().toString(36).slice(2, 6);
+      localStorage.setItem(STORAGE_PREFIX + "_version", ver);
+      this.lastVersion = ver;
+
+      if (this.channel) {
+        try {
+          this.channel.postMessage({ collection: collectionName, version: ver });
+        } catch (e) {}
+      }
+
+      try {
+        if (global.parent && global.parent !== global) {
+          const snapshot = {};
+          if (collectionName && collectionName !== "ALL" && collectionName !== "__time__") {
+            const k = STORAGE_PREFIX + collectionName;
+            const val = localStorage.getItem(k);
+            if (val !== null) snapshot[k] = val;
+          } else {
+            COLLECTIONS.forEach((c) => {
+              const k = STORAGE_PREFIX + c;
+              const val = localStorage.getItem(k);
+              if (val !== null) snapshot[k] = val;
+            });
+            const offKey = STORAGE_PREFIX + "time_offset_ms";
+            const offVal = localStorage.getItem(offKey);
+            if (offVal !== null) snapshot[offKey] = offVal;
+          }
+          global.parent.postMessage({
+            type: "KELASKITA_DB_SYNC",
+            collection: collectionName,
+            version: ver,
+            snapshot
+          }, "*");
+        }
+      } catch (e) {}
+
+      this._notifyLocalListeners(collectionName);
+    }
+
+    _notifyLocalListeners(collectionName) {
+      if (!collectionName || collectionName === "ALL" || collectionName === "_version" || collectionName === "__time__") {
+        this.listeners.forEach((callbacks, col) => {
+          const docs = this._readLocalCollection(col);
+          callbacks.forEach((cb) => {
+            try { cb(docs); } catch (e) { console.error(e); }
+          });
+        });
+      } else if (this.listeners.has(collectionName)) {
+        const docs = this._readLocalCollection(collectionName);
+        this.listeners.get(collectionName).forEach((cb) => {
+          try { cb(docs); } catch (e) { console.error(e); }
+        });
+      }
+    }
+
+    _readLocalCollection(name) {
+      try {
+        const raw = localStorage.getItem(STORAGE_PREFIX + name);
+        return raw ? JSON.parse(raw) : [];
+      } catch (e) {
+        return [];
+      }
+    }
+
+    _writeLocalCollection(name, items) {
+      localStorage.setItem(STORAGE_PREFIX + name, JSON.stringify(items));
+      this._broadcastChange(name);
+    }
+
+    generateId(prefix = "doc") {
+      return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    }
+
+    // ================= CRUD FIRESTORE GENERIK =================
+
+    async getAll(collectionName) {
+      if (this.mode === "cloud" && this.db) {
+        const snap = await this.db.collection(collectionName).get();
+        return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      }
+      return this._readLocalCollection(collectionName);
+    }
+
+    async getById(collectionName, id) {
+      if (this.mode === "cloud" && this.db) {
+        const doc = await this.db.collection(collectionName).doc(id).get();
+        return doc.exists ? { id: doc.id, ...doc.data() } : null;
+      }
+      const items = this._readLocalCollection(collectionName);
+      return items.find((item) => item.id === id) || null;
+    }
+
+    async setDoc(collectionName, id, data) {
+      const payload = { ...data, id };
+      if (this.mode === "cloud" && this.db) {
+        await this.db.collection(collectionName).doc(id).set(payload, { merge: true });
+        return payload;
+      }
+      const items = this._readLocalCollection(collectionName);
+      const idx = items.findIndex((i) => i.id === id);
+      if (idx >= 0) items[idx] = { ...items[idx], ...payload };
+      else items.push(payload);
+      this._writeLocalCollection(collectionName, items);
+      return payload;
+    }
+
+    async addDoc(collectionName, data) {
+      const id = data.id || this.generateId(collectionName.slice(0, 3));
+      const payload = { ...data, id, createdAt: data.createdAt || this.nowISO() };
+      return this.setDoc(collectionName, id, payload);
+    }
+
+    async updateDoc(collectionName, id, patch) {
+      if (this.mode === "cloud" && this.db) {
+        await this.db.collection(collectionName).doc(id).set(patch, { merge: true });
+        return this.getById(collectionName, id);
+      }
+      const items = this._readLocalCollection(collectionName);
+      const idx = items.findIndex((i) => i.id === id);
+      if (idx >= 0) {
+        items[idx] = { ...items[idx], ...patch };
+        this._writeLocalCollection(collectionName, items);
+        return items[idx];
+      }
+      return null;
+    }
+
+    async deleteDoc(collectionName, id) {
+      if (this.mode === "cloud" && this.db) {
+        await this.db.collection(collectionName).doc(id).delete();
+        return true;
+      }
+      const items = this._readLocalCollection(collectionName).filter((i) => i.id !== id);
+      this._writeLocalCollection(collectionName, items);
+      return true;
+    }
+
+    subscribe(collectionName, callback) {
+      if (this.mode === "cloud" && this.db) {
+        const unsub = this.db.collection(collectionName).onSnapshot(
+          (snap) => {
+            const docs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+            callback(docs);
+          },
+          (err) => {
+            console.warn(`[KelasKita] Listener ${collectionName} error:`, err.message);
+          }
+        );
+        return unsub;
+      }
+
+      if (!this.listeners.has(collectionName)) {
+        this.listeners.set(collectionName, new Set());
+      }
+      this.listeners.get(collectionName).add(callback);
+      callback(this._readLocalCollection(collectionName));
+
+      return () => {
+        const set = this.listeners.get(collectionName);
+        if (set) set.delete(callback);
+      };
+    }
+
+    // ================= AUTENTIKASI (FIREBASE AUTH + FALLBACK LOKAL, TANPA OTP) =================
+
+    async registerGuru(form) {
+      const nisp = sanitizeId(form.nisp);
+      if (!nisp || !form.namaLengkap || !form.password) {
+        throw new Error("NISP, Nama Lengkap, dan Password wajib diisi.");
+      }
+      if (form.password.length < 6) {
+        throw new Error("Password minimal 6 karakter.");
+      }
+
+      const docId = "guru_" + nisp;
+      const authEmail = `guru.${nisp.toLowerCase()}@kelaskita.app`;
+
+      if (this.mode === "cloud" && this.auth) {
+        try {
+          const cred = await this.auth.createUserWithEmailAndPassword(authEmail, form.password);
+          const user = {
+            id: docId,
+            authUid: cred.user.uid,
+            authEmail,
+            role: "guru",
+            nisp,
+            namaLengkap: form.namaLengkap.trim(),
+            ttl: (form.ttl || "").trim(),
+            alamat: (form.alamat || "").trim(),
+            waliKelas: (form.waliKelas || "").trim().toUpperCase(),
+            noHp: (form.noHp || "").trim(),
+            createdAt: this.nowISO()
+          };
+          await this.setDoc("users", docId, user);
+          await this.ensureCloudDefaults();
+          return user;
+        } catch (err) {
+          throw new Error(mapFirebaseAuthError(err));
+        }
+      }
+
+      const existing = await this.getById("users", docId);
+      if (existing) throw new Error("NISP tersebut sudah terdaftar. Silakan login.");
+      const user = {
+        id: docId,
+        role: "guru",
+        nisp,
+        namaLengkap: form.namaLengkap.trim(),
+        ttl: (form.ttl || "").trim(),
+        alamat: (form.alamat || "").trim(),
+        waliKelas: (form.waliKelas || "").trim().toUpperCase(),
+        noHp: (form.noHp || "").trim(),
+        password: form.password,
+        createdAt: this.nowISO()
+      };
+      await this.setDoc("users", docId, user);
+      return user;
+    }
+
+    async registerSiswa(form) {
+      const nisn = sanitizeId(form.nisn);
+      if (!nisn || !form.namaLengkap || !form.kelas || !form.password) {
+        throw new Error("NISN, Nama Lengkap, Kelas, dan Password wajib diisi.");
+      }
+      if (form.password.length < 6) {
+        throw new Error("Password minimal 6 karakter.");
+      }
+
+      const docId = "siswa_" + nisn;
+      const authEmail = `siswa.${nisn.toLowerCase()}@kelaskita.app`;
+
+      if (this.mode === "cloud" && this.auth) {
+        try {
+          const cred = await this.auth.createUserWithEmailAndPassword(authEmail, form.password);
+          const user = {
+            id: docId,
+            authUid: cred.user.uid,
+            authEmail,
+            role: "siswa",
+            nisn,
+            namaLengkap: form.namaLengkap.trim(),
+            ttl: (form.ttl || "").trim(),
+            alamat: (form.alamat || "").trim(),
+            kelas: form.kelas.trim().toUpperCase(),
+            noHp: (form.noHp || "").trim(),
+            createdAt: this.nowISO()
+          };
+          await this.setDoc("users", docId, user);
+          await this.ensureCloudDefaults();
+          return user;
+        } catch (err) {
+          throw new Error(mapFirebaseAuthError(err));
+        }
+      }
+
+      const existing = await this.getById("users", docId);
+      if (existing) throw new Error("NISN tersebut sudah terdaftar. Silakan login.");
+      const user = {
+        id: docId,
+        role: "siswa",
+        nisn,
+        namaLengkap: form.namaLengkap.trim(),
+        ttl: (form.ttl || "").trim(),
+        alamat: (form.alamat || "").trim(),
+        kelas: form.kelas.trim().toUpperCase(),
+        noHp: (form.noHp || "").trim(),
+        password: form.password,
+        createdAt: this.nowISO()
+      };
+      await this.setDoc("users", docId, user);
+      return user;
+    }
+
+    async loginGuru(nisp, password) {
+      const cleanNisp = sanitizeId(nisp);
+      const docId = "guru_" + cleanNisp;
+
+      if (this.mode === "cloud" && this.auth) {
+        const authEmail = `guru.${cleanNisp.toLowerCase()}@kelaskita.app`;
+        try {
+          await this.auth.signInWithEmailAndPassword(authEmail, password);
+          const profile = await this.getById("users", docId);
+          if (!profile) {
+            throw new Error("Profil biodata Guru tidak ditemukan di Firestore.");
+          }
+          await this.ensureCloudDefaults();
+          return profile;
+        } catch (err) {
+          throw new Error(mapFirebaseAuthError(err));
+        }
+      }
+
+      const users = await this.getAll("users");
+      const found = users.find((u) => u.role === "guru" && u.nisp === cleanNisp);
+      if (!found) throw new Error("Akun Guru dengan NISP tersebut tidak ditemukan. Silakan daftar terlebih dahulu.");
+      if (found.password !== password) throw new Error("Password yang Anda masukkan salah.");
+      return found;
+    }
+
+    async loginSiswa(nisn, password) {
+      const cleanNisn = sanitizeId(nisn);
+      const docId = "siswa_" + cleanNisn;
+
+      if (this.mode === "cloud" && this.auth) {
+        const authEmail = `siswa.${cleanNisn.toLowerCase()}@kelaskita.app`;
+        try {
+          await this.auth.signInWithEmailAndPassword(authEmail, password);
+          const profile = await this.getById("users", docId);
+          if (!profile) {
+            throw new Error("Profil biodata Siswa tidak ditemukan di Firestore.");
+          }
+          await this.ensureCloudDefaults();
+          return profile;
+        } catch (err) {
+          throw new Error(mapFirebaseAuthError(err));
+        }
+      }
+
+      const users = await this.getAll("users");
+      const found = users.find((u) => u.role === "siswa" && u.nisn === cleanNisn);
+      if (!found) throw new Error("Akun Siswa dengan NISN tersebut tidak ditemukan. Silakan daftar terlebih dahulu.");
+      if (found.password !== password) throw new Error("Password yang Anda masukkan salah.");
+      return found;
+    }
+
+    async loginDeveloper(email, password) {
+      const cleanEmail = (email || "").trim().toLowerCase();
+      if (cleanEmail !== DEVELOPER_ACCOUNT.email || password !== DEVELOPER_ACCOUNT.passwordHash) {
+        throw new Error("Kredensial Developer tidak valid.");
+      }
+
+      if (this.mode === "cloud" && this.auth) {
+        try {
+          await this.auth.signInWithEmailAndPassword(cleanEmail, password);
+        } catch (err) {
+          // Jika akun developer belum pernah dibuat di Firebase Auth, otomatis daftarkan sekali
+          if (err.code === "auth/user-not-found" || err.code === "auth/invalid-credential") {
+            try {
+              await this.auth.createUserWithEmailAndPassword(cleanEmail, password);
+            } catch (createErr) {
+              console.warn("Firebase Auth developer setup note:", createErr.message);
+            }
+          }
+        }
+        await this.ensureCloudDefaults();
+      }
+
+      return { ...DEVELOPER_ACCOUNT };
+    }
+
+    async signOut() {
+      if (this.mode === "cloud" && this.auth) {
+        try {
+          await this.auth.signOut();
+        } catch (e) {}
+      }
+    }
+
+    // ================= HELPER DOMAIN SEKOLAH =================
+
+    async getAllClasses(cachedUsers = null) {
+      const set = new Set(DEFAULT_CLASSES);
+      const users = cachedUsers || (this.mode === "local" ? this._readLocalCollection("users") : []);
+      users.forEach((u) => {
+        if (u.kelas) set.add(u.kelas.toUpperCase());
+        if (u.waliKelas) set.add(u.waliKelas.toUpperCase());
+      });
+      return Array.from(set).sort();
+    }
+
+    async sendClassNotification({ targetClass, targetUserId = null, type, title, body, refId, senderName }) {
+      return this.addDoc("notifications", {
+        targetClass: targetClass ? targetClass.toUpperCase() : null,
+        targetUserId: targetUserId || null,
+        type,
+        title,
+        body,
+        refId,
+        senderName: senderName || "Sistem KelasKita",
+        createdAt: this.nowISO(),
+        readBy: []
+      });
+    }
+
+    async markNotificationRead(notifId, userId) {
+      const notif = await this.getById("notifications", notifId);
+      if (!notif) return;
+      const readBy = Array.isArray(notif.readBy) ? [...notif.readBy] : [];
+      if (!readBy.includes(userId)) {
+        readBy.push(userId);
+        await this.updateDoc("notifications", notifId, { readBy });
+      }
+    }
+
+    async recordMaterialOpened(material, student) {
+      const logId = `mlog_${material.id}_${student.id}`;
+      const existing = await this.getById("material_logs", logId);
+      const now = this.nowISO();
+      if (existing) {
+        return this.updateDoc("material_logs", logId, {
+          lastOpenedAt: now,
+          openCount: (existing.openCount || 1) + 1
+        });
+      }
+      return this.setDoc("material_logs", logId, {
+        materialId: material.id,
+        materialTitle: material.title,
+        subjectName: material.subjectName,
+        targetClass: material.targetClass,
+        studentId: student.id,
+        studentNisn: student.nisn,
+        studentName: student.namaLengkap,
+        studentClass: student.kelas,
+        openedAt: now,
+        lastOpenedAt: now,
+        openCount: 1,
+        completed: false
+      });
+    }
+
+    async markMaterialCompleted(materialId, studentId) {
+      const logId = `mlog_${materialId}_${studentId}`;
+      return this.updateDoc("material_logs", logId, {
+        completed: true,
+        completedAt: this.nowISO()
+      });
+    }
+
+    async recordQuizOpened(quiz, student) {
+      const subId = `qsub_${quiz.id}_${student.id}`;
+      const existing = await this.getById("quiz_submissions", subId);
+      const now = this.nowISO();
+      if (existing) return existing;
+
+      return this.setDoc("quiz_submissions", subId, {
+        quizId: quiz.id,
+        quizTitle: quiz.title,
+        subjectName: quiz.subjectName,
+        targetClass: quiz.targetClass,
+        studentId: student.id,
+        studentNisn: student.nisn,
+        studentName: student.namaLengkap,
+        studentClass: student.kelas,
+        openedAt: now,
+        submittedAt: null,
+        answers: {},
+        score: null,
+        maxScore: 100,
+        status: "in_progress",
+        warningIssued: false,
+        warningMessage: ""
+      });
+    }
+
+    async submitQuizAnswers(quiz, student, answers) {
+      const subId = `qsub_${quiz.id}_${student.id}`;
+      const existing = await this.getById("quiz_submissions", subId);
+      const nowMs = this.nowMs();
+      const nowIso = new Date(nowMs).toISOString();
+      const deadlineMs = new Date(quiz.deadlineAt).getTime();
+      const isLate = nowMs > deadlineMs;
+
+      const questions = Array.isArray(quiz.questions) ? quiz.questions : [];
+      let totalPoints = 0;
+      let earnedPoints = 0;
+      let hasEssayPending = false;
+
+      questions.forEach((q, idx) => {
+        const pts = Number(q.points) || 10;
+        totalPoints += pts;
+        const ans = (answers[q.id || idx] || "").toString().trim();
+        if (q.type === "mc") {
+          if (ans.toUpperCase() === (q.correctAnswer || "").toString().trim().toUpperCase()) {
+            earnedPoints += pts;
+          }
+        } else if (q.type === "short") {
+          if (q.correctAnswer && q.correctAnswer.trim()) {
+            if (ans.toLowerCase() === q.correctAnswer.trim().toLowerCase()) {
+              earnedPoints += pts;
+            }
+          } else {
+            if (ans.length >= 3) earnedPoints += Math.round(pts * 0.8);
+            hasEssayPending = true;
+          }
+        }
+      });
+
+      let score = totalPoints > 0 ? Math.round((earnedPoints / totalPoints) * 100) : 0;
+      let status = "submitted";
+      let warningIssued = false;
+      let warningMessage = "";
+
+      if (isLate) {
+        score = Math.min(score, quiz.latePenaltyScore !== undefined ? Number(quiz.latePenaltyScore) : 0);
+        status = "late_missed";
+        warningIssued = true;
+        warningMessage = "PERINGATAN: Anda melewati batas waktu pengerjaan! Nilai penalti diterapkan.";
+      }
+
+      const payload = {
+        quizId: quiz.id,
+        quizTitle: quiz.title,
+        subjectName: quiz.subjectName,
+        targetClass: quiz.targetClass,
+        studentId: student.id,
+        studentNisn: student.nisn,
+        studentName: student.namaLengkap,
+        studentClass: student.kelas,
+        openedAt: (existing && existing.openedAt) || nowIso,
+        submittedAt: nowIso,
+        answers,
+        score,
+        maxScore: 100,
+        hasEssayPending,
+        status,
+        warningIssued,
+        warningMessage
+      };
+
+      await this.setDoc("quiz_submissions", subId, payload);
+
+      await this.sendClassNotification({
+        targetClass: null,
+        targetUserId: quiz.teacherId,
+        type: "submission",
+        title: `Soal Dikerjakan: ${student.namaLengkap}`,
+        body: `${student.namaLengkap} (${student.kelas}) menyelesaikan "${quiz.title}" dengan nilai ${score}.`,
+        refId: quiz.id,
+        senderName: student.namaLengkap
+      });
+
+      return payload;
+    }
+
+    async enforceQuizDeadlines(cachedQuizzes = null, cachedUsers = null, cachedSubmissions = null) {
+      const nowMs = this.nowMs();
+      const quizzes = cachedQuizzes || await this.getAll("quizzes");
+      const users = cachedUsers || await this.getAll("users");
+      const submissions = cachedSubmissions || await this.getAll("quiz_submissions");
+
+      const sentQuizzes = quizzes.filter((q) => q.status === "sent" && q.deadlineAt);
+      const students = users.filter((u) => u.role === "siswa");
+      let createdWarnings = 0;
+
+      for (const quiz of sentQuizzes) {
+        const deadlineMs = new Date(quiz.deadlineAt).getTime();
+        if (nowMs <= deadlineMs) continue;
+
+        const classStudents = students.filter(
+          (s) => (s.kelas || "").toUpperCase() === (quiz.targetClass || "").toUpperCase()
+        );
+
+        for (const student of classStudents) {
+          const subId = `qsub_${quiz.id}_${student.id}`;
+          const existing = submissions.find((sub) => sub.id === subId);
+
+          if (!existing || existing.status === "in_progress") {
+            const penaltyScore = quiz.latePenaltyScore !== undefined ? Number(quiz.latePenaltyScore) : 0;
+            const warningMsg = existing
+              ? `PERINGATAN: Anda membuka soal "${quiz.title}" tetapi melewati batas waktu tanpa mengumpulkan! Nilai otomatis: ${penaltyScore} (Buruk).`
+              : `PERINGATAN: Anda TIDAK MENGERJAKAN soal "${quiz.title}" hingga batas waktu berakhir! Nilai otomatis: ${penaltyScore} (Buruk).`;
+
+            await this.setDoc("quiz_submissions", subId, {
+              quizId: quiz.id,
+              quizTitle: quiz.title,
+              subjectName: quiz.subjectName,
+              targetClass: quiz.targetClass,
+              studentId: student.id,
+              studentNisn: student.nisn,
+              studentName: student.namaLengkap,
+              studentClass: student.kelas,
+              openedAt: existing ? existing.openedAt : null,
+              submittedAt: null,
+              answers: existing ? existing.answers : {},
+              score: penaltyScore,
+              maxScore: 100,
+              status: "late_missed",
+              warningIssued: true,
+              warningMessage: warningMsg,
+              penalizedAt: new Date(nowMs).toISOString()
+            });
+
+            await this.sendClassNotification({
+              targetClass: null,
+              targetUserId: student.id,
+              type: "warning",
+              title: `⚠️ PERINGATAN: Waktu Habis (${quiz.subjectName})`,
+              body: warningMsg,
+              refId: quiz.id,
+              senderName: "Sistem Penilaian KelasKita"
+            });
+
+            createdWarnings++;
+          }
+        }
+      }
+
+      return createdWarnings;
+    }
+
+    // ================= SEED DATA DEMO (MODE LOKAL) =================
+
+    resetDemoData() {
+      COLLECTIONS.forEach((col) => localStorage.removeItem(STORAGE_PREFIX + col));
+      localStorage.removeItem(STORAGE_PREFIX + "time_offset_ms");
+      this._ensureSeedData(true);
+      this._broadcastChange("ALL");
+    }
+
+    _ensureSeedData(force = false) {
+      if (!force && localStorage.getItem(STORAGE_PREFIX + "users")) return;
+
+      const now = Date.now();
+      const twoHoursAgo = new Date(now - 2 * 3600 * 1000).toISOString();
+      const oneHourAgo = new Date(now - 1 * 3600 * 1000).toISOString();
+      const inEightHours = new Date(now + 8 * 3600 * 1000).toISOString();
+
+      const seedUsers = [
+        {
+          id: "guru_198405122010011001",
+          role: "guru",
+          nisp: "198405122010011001",
+          namaLengkap: "Budi Santoso, S.Pd.",
+          ttl: "Surabaya, 12 Mei 1984",
+          alamat: "Jl. Merdeka No. 14, Surabaya",
+          waliKelas: "8A",
+          noHp: "081234567890",
+          password: "guru123",
+          createdAt: twoHoursAgo
+        },
+        {
+          id: "guru_198908212015022002",
+          role: "guru",
+          nisp: "198908212015022002",
+          namaLengkap: "Siti Rahmawati, M.Pd.",
+          ttl: "Malang, 21 Agustus 1989",
+          alamat: "Jl. Pahlawan No. 7, Malang",
+          waliKelas: "8B",
+          noHp: "081298765432",
+          password: "guru123",
+          createdAt: twoHoursAgo
+        },
+        {
+          id: "siswa_0091234561",
+          role: "siswa",
+          nisn: "0091234561",
+          namaLengkap: "Ahmad Fauzan",
+          ttl: "Surabaya, 10 Maret 2012",
+          alamat: "Jl. Melati No. 5, Surabaya",
+          kelas: "8A",
+          noHp: "085611112221",
+          password: "siswa123",
+          createdAt: twoHoursAgo
+        },
+        {
+          id: "siswa_0091234562",
+          role: "siswa",
+          nisn: "0091234562",
+          namaLengkap: "Aisyah Putri Lestari",
+          ttl: "Sidoarjo, 24 Juli 2012",
+          alamat: "Jl. Anggrek No. 12, Sidoarjo",
+          kelas: "8A",
+          noHp: "085611112222",
+          password: "siswa123",
+          createdAt: twoHoursAgo
+        },
+        {
+          id: "siswa_0091234563",
+          role: "siswa",
+          nisn: "0091234563",
+          namaLengkap: "Dimas Pratama",
+          ttl: "Surabaya, 02 November 2012",
+          alamat: "Jl. Kenanga No. 9, Surabaya",
+          kelas: "8A",
+          noHp: "085611112223",
+          password: "siswa123",
+          createdAt: twoHoursAgo
+        },
+        {
+          id: "siswa_0091234564",
+          role: "siswa",
+          nisn: "0091234564",
+          namaLengkap: "Nabila Zahra",
+          ttl: "Gresik, 15 Januari 2012",
+          alamat: "Jl. Mawar No. 3, Gresik",
+          kelas: "8B",
+          noHp: "085611112224",
+          password: "siswa123",
+          createdAt: twoHoursAgo
+        }
+      ];
+
+      const seedMaterials = [
+        {
+          id: "mat_demo_pythagoras",
+          subjectId: "sub_mtk",
+          subjectName: "Matematika",
+          title: "Teorema Pythagoras dan Penerapannya",
+          targetClass: "8A",
+          teacherId: "guru_198405122010011001",
+          teacherName: "Budi Santoso, S.Pd.",
+          teacherClass: "8A",
+          status: "sent",
+          createdAt: twoHoursAgo,
+          sentAt: twoHoursAgo,
+          contentHtml: `
+            <h2 style="color:#1E3A8A;">Bab 1: Teorema Pythagoras</h2>
+            <p>Pada setiap <b>segitiga siku-siku</b>, kuadrat panjang sisi miring (<i>hipotenusa</i>) sama dengan jumlah kuadrat panjang kedua sisi penyikunya.</p>
+            <div class="doc-callout callout-formula">
+              <strong>📌 Rumus Utama Pythagoras:</strong><br/>
+              <span style="font-size:18px; font-weight:bold; color:#1D4ED8;">c² = a² + b²</span> &nbsp;atau&nbsp; <span style="font-size:18px; font-weight:bold; color:#1D4ED8;">c = √(a² + b²)</span>
+            </div>
+            <h3>Tabel Tripel Pythagoras Populer</h3>
+            <table class="doc-table">
+              <thead>
+                <tr><th>Sisi a</th><th>Sisi b</th><th>Sisi Miring (c)</th></tr>
+              </thead>
+              <tbody>
+                <tr><td>3 cm</td><td>4 cm</td><td><b>5 cm</b></td></tr>
+                <tr><td>5 cm</td><td>12 cm</td><td><b>13 cm</b></td></tr>
+                <tr><td>6 cm</td><td>8 cm</td><td><b>10 cm</b></td></tr>
+              </tbody>
+            </table>
+            <p><b>Contoh Soal:</b> Sebuah segitiga siku-siku memiliki alas 6 cm dan tinggi 8 cm. Berapa panjang sisi miringnya?</p>
+            <p><i>Penyelesaian:</i> c = √(6² + 8²) = √(36 + 64) = √100 = <b>10 cm</b>.</p>
+          `
+        }
+      ];
+
+      const seedQuizzes = [
+        {
+          id: "quiz_demo_pythagoras",
+          subjectId: "sub_mtk",
+          subjectName: "Matematika",
+          title: "Latihan Harian: Teorema Pythagoras",
+          descriptionHtml: "<p>Kerjakan seluruh soal dengan teliti sebelum <b>batas waktu 8 jam</b> berakhir. Siswa yang melewati batas waktu akan mendapatkan <b>peringatan dan nilai 0</b>.</p>",
+          targetClass: "8A",
+          teacherId: "guru_198405122010011001",
+          teacherName: "Budi Santoso, S.Pd.",
+          teacherClass: "8A",
+          durationHours: 8,
+          durationLabel: "8 Jam",
+          deadlineAt: inEightHours,
+          latePenaltyScore: 0,
+          status: "sent",
+          createdAt: oneHourAgo,
+          sentAt: oneHourAgo,
+          questions: [
+            {
+              id: "q1",
+              type: "mc",
+              points: 35,
+              promptHtml: "<p>Sebuah segitiga siku-siku memiliki panjang sisi penyiku <b>a = 3 cm</b> dan <b>b = 4 cm</b>. Panjang sisi miring (c) adalah ...</p>",
+              options: { A: "5 cm", B: "6 cm", C: "7 cm", D: "12 cm" },
+              correctAnswer: "A"
+            },
+            {
+              id: "q2",
+              type: "mc",
+              points: 35,
+              promptHtml: "<p>Manakah di antara kelompok bilangan berikut yang merupakan <b>Tripel Pythagoras</b>?</p>",
+              options: { A: "4, 5, 6", B: "5, 12, 13", C: "6, 7, 9", D: "2, 3, 4" },
+              correctAnswer: "B"
+            },
+            {
+              id: "q3",
+              type: "short",
+              points: 30,
+              promptHtml: "<p>Jika panjang sisi miring segitiga siku-siku adalah <b>10 cm</b> dan alasnya <b>6 cm</b>, berapakah tingginya? (Tulis angkanya saja)</p>",
+              correctAnswer: "8"
+            }
+          ]
+        }
+      ];
+
+      const seedMaterialLogs = [
+        {
+          id: "mlog_mat_demo_pythagoras_siswa_0091234562",
+          materialId: "mat_demo_pythagoras",
+          materialTitle: "Teorema Pythagoras dan Penerapannya",
+          subjectName: "Matematika",
+          targetClass: "8A",
+          studentId: "siswa_0091234562",
+          studentNisn: "0091234562",
+          studentName: "Aisyah Putri Lestari",
+          studentClass: "8A",
+          openedAt: oneHourAgo,
+          lastOpenedAt: oneHourAgo,
+          openCount: 1,
+          completed: true,
+          completedAt: oneHourAgo
+        }
+      ];
+
+      const seedNotifications = [
+        {
+          id: "notif_demo_1",
+          targetClass: "8A",
+          targetUserId: null,
+          type: "material",
+          title: "📘 Materi Baru: Matematika",
+          body: "Budi Santoso, S.Pd. mengirim materi \"Teorema Pythagoras dan Penerapannya\" untuk kelas 8A.",
+          refId: "mat_demo_pythagoras",
+          senderName: "Budi Santoso, S.Pd.",
+          createdAt: twoHoursAgo,
+          readBy: ["siswa_0091234562"]
+        },
+        {
+          id: "notif_demo_2",
+          targetClass: "8A",
+          targetUserId: null,
+          type: "quiz",
+          title: "📝 Soal Baru (Batas 8 Jam): Matematika",
+          body: "Budi Santoso, S.Pd. mengirim soal \"Latihan Harian: Teorema Pythagoras\" untuk kelas 8A. Kerjakan sebelum waktu habis!",
+          refId: "quiz_demo_pythagoras",
+          senderName: "Budi Santoso, S.Pd.",
+          createdAt: oneHourAgo,
+          readBy: []
+        }
+      ];
+
+      localStorage.setItem(STORAGE_PREFIX + "users", JSON.stringify(seedUsers));
+      localStorage.setItem(STORAGE_PREFIX + "subjects", JSON.stringify(DEFAULT_SUBJECTS));
+      localStorage.setItem(STORAGE_PREFIX + "materials", JSON.stringify(seedMaterials));
+      localStorage.setItem(STORAGE_PREFIX + "quizzes", JSON.stringify(seedQuizzes));
+      localStorage.setItem(STORAGE_PREFIX + "material_logs", JSON.stringify(seedMaterialLogs));
+      localStorage.setItem(STORAGE_PREFIX + "quiz_submissions", JSON.stringify([]));
+      localStorage.setItem(STORAGE_PREFIX + "notifications", JSON.stringify(seedNotifications));
+    }
+  }
+
+  global.KelasKitaDB = new KelasKitaService();
+})(window);
