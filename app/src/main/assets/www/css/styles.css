@@ -1181,3 +1181,180 @@ textarea.form-control { resize: vertical; min-height: 70px; }
 }
 .auth-about-link:hover { color: var(--primary); }
 
+/* ================= UPDATE BANNER ================= */
+.update-banner {
+  background: linear-gradient(135deg, #1E3A8A, #7C3AED);
+  color: #fff;
+  padding: 12px 14px;
+  border-radius: 14px;
+  margin-bottom: 12px;
+  box-shadow: var(--shadow-lg);
+  animation: popInCard 0.35s ease;
+}
+.update-banner h4 { margin: 0 0 4px; font-size: 14.5px; }
+.update-banner p { margin: 0 0 10px; font-size: 12px; opacity: 0.92; }
+
+/* ================= GAME QUIZ RUNNER (INTERAKTIF & ANIMASI) ================= */
+.exam-locked {
+  user-select: none;
+  -webkit-user-select: none;
+}
+.game-hud {
+  background: linear-gradient(135deg, #1E1B4B, #4338CA);
+  color: #fff;
+  border-radius: 16px;
+  padding: 12px 14px;
+  margin-bottom: 12px;
+  box-shadow: 0 8px 22px rgba(67, 56, 202, 0.25);
+}
+.game-hud-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.game-progress-track {
+  height: 10px;
+  background: rgba(255, 255, 255, 0.2);
+  border-radius: 99px;
+  overflow: hidden;
+  margin-bottom: 8px;
+}
+.game-progress-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #34D399, #FBBF24);
+  border-radius: 99px;
+  transition: width 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.game-dots {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.game-dot {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.35);
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+  font-size: 11.5px;
+  font-weight: 800;
+  cursor: pointer;
+  transition: transform 0.15s, background 0.2s;
+}
+.game-dot.answered { background: #10B981; border-color: #6EE7B7; }
+.game-dot.current { background: #F59E0B; border-color: #FEF08A; transform: scale(1.14); }
+
+.game-card-stage {
+  animation: popInCard 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes popInCard {
+  from { opacity: 0; transform: translateY(14px) scale(0.97); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes shakeWarn {
+  0%, 100% { transform: translateX(0); }
+  20%, 60% { transform: translateX(-7px); }
+  40%, 80% { transform: translateX(7px); }
+}
+.shake-anim { animation: shakeWarn 0.4s ease; }
+
+.game-opt {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 12px 13px;
+  border-radius: 13px;
+  border: 2px solid #CBD5E1;
+  background: #fff;
+  margin-bottom: 9px;
+  cursor: pointer;
+  transition: transform 0.14s, border-color 0.18s, background 0.18s, box-shadow 0.18s;
+}
+.game-opt:active { transform: scale(0.97); }
+.game-opt[data-val="A"] .option-letter { background: #DBEAFE; color: #1D4ED8; }
+.game-opt[data-val="B"] .option-letter { background: #D1FAE5; color: #047857; }
+.game-opt[data-val="C"] .option-letter { background: #FEF3C7; color: #B45309; }
+.game-opt[data-val="D"] .option-letter { background: #EDE9FE; color: #6D28D9; }
+.game-opt.selected {
+  border-color: #2563EB;
+  background: linear-gradient(135deg, #EFF6FF, #EEF2FF);
+  box-shadow: 0 5px 14px rgba(37, 99, 235, 0.18);
+  transform: scale(1.015);
+}
+.game-opt.selected .option-letter {
+  background: #2563EB !important;
+  color: #fff !important;
+}
+
+.stars-burst {
+  font-size: 32px;
+  letter-spacing: 6px;
+  margin: 4px 0;
+  animation: popInCard 0.5s ease;
+}
+
+/* Confetti Layer */
+.confetti-piece {
+  position: fixed;
+  top: -12px;
+  width: 10px;
+  height: 14px;
+  border-radius: 3px;
+  z-index: 9999;
+  pointer-events: none;
+  animation: confettiFall 2.4s linear forwards;
+}
+@keyframes confettiFall {
+  0% { transform: translateY(0) rotate(0deg); opacity: 1; }
+  100% { transform: translateY(105vh) rotate(680deg); opacity: 0; }
+}
+
+/* ================= REVIEW JAWABAN SALAH ================= */
+.review-item {
+  border-radius: 12px;
+  padding: 12px;
+  margin-bottom: 10px;
+  border: 1.5px solid var(--border);
+  background: #fff;
+}
+.review-item.rev-correct { border-color: #6EE7B7; background: #F0FDF4; }
+.review-item.rev-wrong { border-color: #FCA5A5; background: #FEF2F2; }
+
+/* ================= PODIUM PRESTASI ================= */
+.podium-wrap {
+  display: grid;
+  grid-template-columns: 1fr 1.15fr 1fr;
+  gap: 8px;
+  align-items: end;
+  margin: 10px 0 14px;
+}
+.podium-box {
+  background: #fff;
+  border-radius: 14px;
+  padding: 10px 6px;
+  text-align: center;
+  border: 1.5px solid var(--border);
+  box-shadow: var(--shadow);
+}
+.podium-1 {
+  background: linear-gradient(180deg, #FEF9C3 0%, #FFFFFF 65%);
+  border-color: #FACC15;
+  padding-top: 16px;
+  padding-bottom: 14px;
+}
+.podium-2 {
+  background: linear-gradient(180deg, #F1F5F9 0%, #FFFFFF 65%);
+  border-color: #CBD5E1;
+}
+.podium-3 {
+  background: linear-gradient(180deg, #FFEDD5 0%, #FFFFFF 65%);
+  border-color: #FDBA74;
+}
+.podium-medal { font-size: 26px; line-height: 1; }
+.podium-name { font-weight: 800; font-size: 12px; margin-top: 5px; color: var(--text); word-break: break-word; }
+.podium-score { font-weight: 900; font-size: 17px; color: var(--primary); margin-top: 2px; }
+
+

@@ -2,13 +2,21 @@ package com.kelaskita.app;
 
 import android.Manifest;
 import android.annotation.SuppressLint;
+import android.app.DownloadManager;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
+import android.print.PrintAttributes;
+import android.print.PrintDocumentAdapter;
+import android.print.PrintManager;
+import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.JsPromptResult;
 import android.webkit.JsResult;
@@ -20,6 +28,7 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.EditText;
+import android.widget.Toast;
 
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
@@ -29,10 +38,12 @@ import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.app.ActivityCompat;
 import androidx.core.app.NotificationManagerCompat;
 import androidx.core.content.ContextCompat;
+import androidx.core.content.FileProvider;
 import androidx.webkit.WebViewAssetLoader;
 
 import org.json.JSONObject;
 
+import java.io.File;
 import java.util.HashSet;
 import java.util.Set;
 
@@ -42,11 +53,26 @@ public class MainActivity extends AppCompatActivity {
     private static final int REQ_NOTIF_PERMISSION = 1001;
 
     private WebView webView;
+    private WebView printWebView;
     private ValueCallback<Uri[]> filePathCallback;
     private boolean pageReady = false;
+    private volatile boolean examModeActive = false;
     private String pendingNotifId = null;
     private String pendingNotifType = null;
     private String pendingNotifRefId = null;
+    private long activeUpdateDownloadId = -1L;
+    private File activeUpdateApkFile = null;
+
+    private final BroadcastReceiver updateDownloadReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            long id = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L);
+            if (id != -1L && id == activeUpdateDownloadId && activeUpdateApkFile != null && activeUpdateApkFile.exists()) {
+                activeUpdateDownloadId = -1L;
+                installDownloadedApk(activeUpdateApkFile);
+            }
+        }
+    };
 
     private final ActivityResultLauncher<Intent> fileChooserLauncher =
             registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
@@ -70,6 +96,13 @@ public class MainActivity extends AppCompatActivity {
         NotificationService.createChannels(this);
         requestNotificationPermissionIfNeeded();
         extractNotificationIntent(getIntent());
+
+        IntentFilter dlFilter = new IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(updateDownloadReceiver, dlFilter, Context.RECEIVER_EXPORTED);
+        } else {
+            registerReceiver(updateDownloadReceiver, dlFilter);
+        }
 
         webView = new WebView(this);
         setContentView(webView);
@@ -97,7 +130,6 @@ public class MainActivity extends AppCompatActivity {
             public boolean shouldOverrideUrlLoading(WebView view, @NonNull WebResourceRequest request) {
                 Uri uri = request.getUrl();
                 String host = uri.getHost() != null ? uri.getHost().toLowerCase() : "";
-                // Izinkan aset internal & embed video YouTube/Google Drive di dalam WebView
                 if ("appassets.androidplatform.net".equals(host)
                         || host.contains("youtube.com")
                         || host.contains("youtube-nocookie.com")
@@ -105,7 +137,6 @@ public class MainActivity extends AppCompatActivity {
                         || host.contains("drive.google.com")) {
                     return false;
                 }
-                // Buka tautan eksternal (seperti Facebook About / link materi) di aplikasi/browser HP
                 try {
                     Intent external = new Intent(Intent.ACTION_VIEW, uri);
                     startActivity(external);
@@ -123,7 +154,6 @@ public class MainActivity extends AppCompatActivity {
             }
         });
 
-        // Ganti dialog bawaan browser ("Halaman pada https://appassets...") menjadi dialog bersih "KelasKita"
         webView.setWebChromeClient(new WebChromeClient() {
             @Override
             public boolean onJsAlert(WebView view, String url, String message, JsResult result) {
@@ -183,6 +213,14 @@ public class MainActivity extends AppCompatActivity {
     }
 
     @Override
+    protected void onDestroy() {
+        try {
+            unregisterReceiver(updateDownloadReceiver);
+        } catch (Exception ignored) {}
+        super.onDestroy();
+    }
+
+    @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
@@ -200,6 +238,39 @@ public class MainActivity extends AppCompatActivity {
     protected void onPause() {
         super.onPause();
         isAppInForeground = false;
+        if (examModeActive && webView != null) {
+            webView.post(() -> webView.evaluateJavascript(
+                    "if(window.onAndroidExamFocusLost){window.onAndroidExamFocusLost('Meninggalkan layar aplikasi / membuka aplikasi lain');}",
+                    null
+            ));
+        }
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (!hasFocus && examModeActive && webView != null) {
+            webView.post(() -> webView.evaluateJavascript(
+                    "if(window.onAndroidExamFocusLost){window.onAndroidExamFocusLost('Fokus layar ujian berpindah / split-screen / pop-up aplikasi lain');}",
+                    null
+            ));
+        }
+    }
+
+    private void installDownloadedApk(File apkFile) {
+        try {
+            Uri contentUri = FileProvider.getUriForFile(
+                    this,
+                    getPackageName() + ".fileprovider",
+                    apkFile
+            );
+            Intent installIntent = new Intent(Intent.ACTION_VIEW);
+            installIntent.setDataAndType(contentUri, "application/vnd.android.package-archive");
+            installIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(installIntent);
+        } catch (Exception e) {
+            Toast.makeText(this, "Unduhan selesai. Silakan buka file APK di folder Download.", Toast.LENGTH_LONG).show();
+        }
     }
 
     private void extractNotificationIntent(Intent intent) {
@@ -247,7 +318,6 @@ public class MainActivity extends AppCompatActivity {
                 return;
             }
         }
-        // Pindahkan ke latar belakang alih-alih mematikan proses agar notifikasi tetap responsif
         moveTaskToBack(true);
     }
 
@@ -269,6 +339,74 @@ public class MainActivity extends AppCompatActivity {
 
         AndroidBridge(Context ctx) {
             this.ctx = ctx;
+        }
+
+        @JavascriptInterface
+        public void setExamMode(final boolean enabled) {
+            examModeActive = enabled;
+            runOnUiThread(() -> {
+                if (enabled) {
+                    getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+                } else {
+                    getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void printHtmlToPdf(final String htmlContent, final String jobName) {
+            runOnUiThread(() -> {
+                try {
+                    printWebView = new WebView(MainActivity.this);
+                    printWebView.setWebViewClient(new WebViewClient() {
+                        @Override
+                        public void onPageFinished(WebView view, String url) {
+                            PrintManager pm = (PrintManager) getSystemService(Context.PRINT_SERVICE);
+                            if (pm != null) {
+                                String safeName = (jobName != null && !jobName.isEmpty()) ? jobName : "KelasKita_Prestasi";
+                                PrintDocumentAdapter adapter = view.createPrintDocumentAdapter(safeName);
+                                pm.print(safeName, adapter, new PrintAttributes.Builder()
+                                        .setMediaSize(PrintAttributes.MediaSize.ISO_A4)
+                                        .build());
+                            }
+                        }
+                    });
+                    printWebView.loadDataWithBaseURL(null, htmlContent, "text/html", "UTF-8", null);
+                } catch (Exception e) {
+                    Toast.makeText(MainActivity.this, "Gagal menyiapkan PDF: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void downloadAndInstallUpdate(final String apkUrl, final String versionName) {
+            if (apkUrl == null || apkUrl.isEmpty()) return;
+            runOnUiThread(() -> {
+                try {
+                    String fileName = "KelasKita-v" + (versionName != null ? versionName : "update") + ".apk";
+                    File dir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+                    if (dir != null) {
+                        File target = new File(dir, fileName);
+                        if (target.exists()) target.delete();
+                        activeUpdateApkFile = target;
+
+                        DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
+                        if (dm != null) {
+                            DownloadManager.Request req = new DownloadManager.Request(Uri.parse(apkUrl));
+                            req.setTitle("Memperbarui KelasKita v" + versionName);
+                            req.setDescription("Mengunduh pembaruan aplikasi...");
+                            req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+                            req.setDestinationUri(Uri.fromFile(target));
+                            activeUpdateDownloadId = dm.enqueue(req);
+                            Toast.makeText(MainActivity.this, "Mengunduh KelasKita v" + versionName + "... Pemasangan akan muncul otomatis.", Toast.LENGTH_LONG).show();
+                            return;
+                        }
+                    }
+                    openExternalUrl(apkUrl);
+                } catch (Exception e) {
+                    openExternalUrl(apkUrl);
+                }
+            });
         }
 
         @JavascriptInterface

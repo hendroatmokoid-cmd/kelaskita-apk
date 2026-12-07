@@ -27,6 +27,9 @@
     logoTapTimer: null,
     // Data tersinkronisasi dari Firestore
     users: [],
+    allowedIds: [],
+    schoolHeader: null,
+    appVersionConfig: null,
     subjects: [],
     materials: [],
     quizzes: [],
@@ -39,6 +42,7 @@
     monitorSubTab: "materials",
     selectedMonitorMaterialId: null,
     selectedMonitorQuizId: null,
+    selectedPrestasiClass: null,
     // Editor Materi
     materialStep: "list", // "list" | "pick_subject" | "editor"
     editingMaterial: null,
@@ -48,13 +52,21 @@
     editingQuiz: null,
     quizDescEditor: null,
     quizQuestionEditors: {},
-    // Siswa Viewer / Runner
+    // Siswa Viewer / Game Quiz Runner & Anti-Curang
     viewingMaterialId: null,
     takingQuizId: null,
     studentQuizAnswers: {},
+    examStarted: false,
+    examCurrentIdx: 0,
+    examQuestionsOrdered: [],
+    examViolations: [],
+    examIsRetry: false,
+    reviewFilter: null, // null | "wrong" | "all"
     // Developer sub-tab
     devTab: "overview",
     devSearch: "",
+    devRoleFilter: "all",
+    whitelistFilter: "all",
     // Notifikasi
     seenNotifIds: new Set(),
     notifReady: false,
@@ -196,12 +208,179 @@
 
   const APP_INFO = {
     name: "KelasKita",
-    version: "1.1.0",
+    version: "1.2.0",
     creator: "Hendro Atmoko",
     address: "Kemasan RT 02 RW 03",
     postalCode: "57555",
     regency: "Sukoharjo",
     facebook: "https://www.facebook.com/hendroatmoko.official"
+  };
+
+  function hasNewUpdate() {
+    const cfg = state.appVersionConfig;
+    if (!cfg || !cfg.latestVersion || !window.KelasKitaUtil) return false;
+    return window.KelasKitaUtil.isNewerVersion(cfg.latestVersion, APP_INFO.version);
+  }
+
+  function triggerAppUpdateDownload() {
+    const cfg = state.appVersionConfig;
+    if (!cfg || !cfg.downloadUrl) {
+      showToast("URL unduh pembaruan belum diatur Developer.", "error");
+      return;
+    }
+    if (window.AndroidBridge && typeof window.AndroidBridge.downloadAndInstallUpdate === "function") {
+      window.AndroidBridge.downloadAndInstallUpdate(cfg.downloadUrl, cfg.latestVersion || "baru");
+    } else {
+      window.open(cfg.downloadUrl, "_blank", "noopener");
+    }
+  }
+
+  function renderUpdateBannerHtml() {
+    if (!hasNewUpdate()) return "";
+    const cfg = state.appVersionConfig;
+    return `
+      <div class="update-banner">
+        <h4>🚀 Update tersedia!, silahkan perbarui aplikasi anda.</h4>
+        <p>Versi baru <b>v${esc(cfg.latestVersion)}</b> tersedia (Anda menggunakan v${esc(APP_INFO.version)}).${cfg.releaseNotes ? "<br/>" + esc(cfg.releaseNotes) : ""}</p>
+        <button type="button" class="btn btn-sm btn-warning btn-block" data-action-update-app="1">
+          ⬇️ Unduh &amp; Perbarui ke v${esc(cfg.latestVersion)}
+        </button>
+      </div>
+    `;
+  }
+
+  function bindUpdateButtons(rootEl = document) {
+    rootEl.querySelectorAll("[data-action-update-app]").forEach((btn) => {
+      btn.onclick = triggerAppUpdateDownload;
+    });
+  }
+
+  function openSchoolHeaderModal() {
+    const h = state.schoolHeader || {};
+    openModal(`
+      <div class="card-header">
+        <h3 class="card-title">🏫 Pembuatan Kop Sekolah</h3>
+        <button type="button" class="btn btn-xs btn-outline" id="sh-close">✕</button>
+      </div>
+      <p style="font-size:12px;color:var(--text-muted);margin-top:0;">
+        Kop ini otomatis muncul pada file PDF Daftar Prestasi &amp; dokumen cetak sekolah.
+      </p>
+      <form id="school-header-form">
+        <div class="form-group">
+          <label class="form-label">Nama Sekolah *</label>
+          <input type="text" class="form-control" id="sh-nama" value="${esc(h.namaSekolah || "")}" placeholder="Contoh: SMP NEGERI 1 SUKOHARJO" required />
+        </div>
+        <div class="form-group">
+          <label class="form-label">Alamat Sekolah *</label>
+          <textarea class="form-control" id="sh-alamat" placeholder="Contoh: Kemasan RT 02 RW 03, Kode Pos 57555, Kab. Sukoharjo" required>${esc(h.alamatSekolah || "")}</textarea>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Keterangan Kelas / Tahun Pelajaran</label>
+          <input type="text" class="form-control" id="sh-kelas" value="${esc(h.kelasInfo || "")}" placeholder="Contoh: Kelas 7A - Tahun Pelajaran 2026/2027" />
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label class="form-label">Nama Kepala Sekolah</label>
+            <input type="text" class="form-control" id="sh-kepsek" value="${esc(h.kepalaSekolah || "")}" placeholder="Opsional" />
+          </div>
+          <div class="form-group">
+            <label class="form-label">No. Telepon Sekolah</label>
+            <input type="text" class="form-control" id="sh-telp" value="${esc(h.telepon || "")}" placeholder="Opsional" />
+          </div>
+        </div>
+        <button type="submit" class="btn btn-primary btn-block">💾 Simpan Kop Sekolah</button>
+      </form>
+    `);
+    document.getElementById("sh-close").onclick = closeModal;
+    document.getElementById("school-header-form").onsubmit = async (ev) => {
+      ev.preventDefault();
+      const saved = await DB.saveSchoolHeader({
+        namaSekolah: document.getElementById("sh-nama").value,
+        alamatSekolah: document.getElementById("sh-alamat").value,
+        kelasInfo: document.getElementById("sh-kelas").value,
+        kepalaSekolah: document.getElementById("sh-kepsek").value,
+        telepon: document.getElementById("sh-telp").value
+      });
+      state.schoolHeader = saved;
+      closeModal();
+      showToast("Kop Sekolah berhasil disimpan!", "success");
+      render();
+    };
+  }
+
+  // ================= MESIN PENGAWAS ANTI-CURANG UJIAN =================
+  let examProctoringActive = false;
+  let lastViolationStamp = 0;
+
+  function setExamProctoring(enabled) {
+    examProctoringActive = !!enabled;
+    if (window.AndroidBridge && typeof window.AndroidBridge.setExamMode === "function") {
+      try { window.AndroidBridge.setExamMode(examProctoringActive); } catch (e) {}
+    }
+  }
+
+  async function recordExamViolation(reason) {
+    if (!examProctoringActive || !state.user || state.user.role !== "siswa" || !state.takingQuizId || !state.examStarted) return;
+    // Debounce 2 detik agar onPause + visibilitychange tidak dihitung ganda
+    const now = Date.now();
+    if (now - lastViolationStamp < 2000) return;
+    lastViolationStamp = now;
+
+    const quiz = state.quizzes.find((q) => q.id === state.takingQuizId);
+    if (!quiz) return;
+
+    state.examViolations.push({
+      time: DB.nowISO(),
+      reason: reason || "Meninggalkan layar ujian / membuka aplikasi lain"
+    });
+
+    if (window.KelasKitaFX) window.KelasKitaFX.playWarning();
+
+    // Pelanggaran ke-1: Peringatan Keras Kuning + Tercatat di Log
+    if (state.examViolations.length === 1) {
+      openModal(`
+        <div class="card-header">
+          <h3 class="card-title" style="color:var(--amber);">⚠️ PERINGATAN ANTI-CURANG (1/2)</h3>
+        </div>
+        <div class="alert-box alert-danger">
+          <div>
+            <b>Terdeteksi aktivitas keluar layar / aplikasi lain!</b><br/>
+            Waktu: ${formatDateTime(DB.nowISO())}<br/>
+            Kejadian ini tercatat pada log pengumpulan.<br/><br/>
+            <b>Jika Anda keluar layar atau membuka aplikasi lain 1 kali lagi, Anda langsung DIDISKUALIFIKASI dengan Nilai 0!</b>
+          </div>
+        </div>
+        <button type="button" class="btn btn-warning btn-block" id="pv-ok">Saya Mengerti, Lanjut Mengerjakan</button>
+      `);
+      document.getElementById("pv-ok").onclick = closeModal;
+      return;
+    }
+
+    // Pelanggaran ke-2: DISKUALIFIKASI OTOMATIS -> Nilai 0 + Notif Merah!
+    setExamProctoring(false);
+    state.examStarted = false;
+    const reasonText = `DISKUALIFIKASI: Terdeteksi ${state.examViolations.length}x meninggalkan layar soal / membuka aplikasi lain saat mengerjakan "${quiz.title}". Nilai otomatis: 0.`;
+    await DB.submitQuizAnswers(quiz, state.user, state.studentQuizAnswers, {
+      disqualified: true,
+      disqualifyReason: reasonText,
+      violationLogs: state.examViolations,
+      isRetry: state.examIsRetry
+    });
+    if (window.KelasKitaFX) window.KelasKitaFX.playFail();
+    showToast("🚨 DISKUALIFIKASI! Nilai 0 — Notifikasi merah diterbitkan.", "error");
+    renderSiswaShell();
+  }
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden && examProctoringActive) {
+      recordExamViolation("Berpindah tab / membuka aplikasi lain di latar depan");
+    }
+  });
+
+  window.onAndroidExamFocusLost = function (reason) {
+    if (examProctoringActive) {
+      recordExamViolation(reason || "Aplikasi lain berjalan / layar ujian kehilangan fokus");
+    }
   };
 
   function showConfirmModal(message, onConfirm, title = "Konfirmasi KelasKita") {
@@ -516,14 +695,18 @@
     // Mode Hemat Kuota: hanya berlangganan data yang relevan untuk role & kelas user
     if (state.user.role === "siswa") {
       const myClass = (state.user.kelas || "").toUpperCase();
-      state.users = [state.user];
       activeUnsubs = [
+        // Hanya teman satu kelas (untuk Menu Prestasi) -> tetap hemat kuota Spark!
+        DB.subscribeWhere("users", "kelas", myClass, (docs) => { state.users = docs.length ? docs : [state.user]; onUpdate(); }),
         DB.subscribeWhere("materials", "targetClass", myClass, (docs) => { state.materials = docs; onUpdate(); }),
         DB.subscribeWhere("quizzes", "targetClass", myClass, (docs) => { state.quizzes = docs; onUpdate(); }),
         DB.subscribeWhere("material_logs", "studentId", state.user.id, (docs) => { state.materialLogs = docs; onUpdate(); }),
-        DB.subscribeWhere("quiz_submissions", "studentId", state.user.id, (docs) => { state.quizSubmissions = docs; onUpdate(); }),
+        // Nilai satu kelas (untuk Menu Prestasi & rekap milik sendiri)
+        DB.subscribeWhere("quiz_submissions", "targetClass", myClass, (docs) => { state.quizSubmissions = docs; onUpdate(); }),
         DB.subscribeWhere("notifications", "targetClass", myClass, (docs) => { notifClassDocs = docs; mergeNotifications(); onUpdate(); }),
-        DB.subscribeWhere("notifications", "targetUserId", state.user.id, (docs) => { notifUserDocs = docs; mergeNotifications(); onUpdate(); })
+        DB.subscribeWhere("notifications", "targetUserId", state.user.id, (docs) => { notifUserDocs = docs; mergeNotifications(); onUpdate(); }),
+        DB.subscribe("settings", (docs) => { state.schoolHeader = docs.find((d) => d.id === "school_header") || null; onUpdate(); }),
+        DB.subscribe("app_config", (docs) => { state.appVersionConfig = docs.find((d) => d.id === "version") || null; onUpdate(); })
       ];
     } else if (state.user.role === "guru") {
       activeUnsubs = [
@@ -533,12 +716,17 @@
         DB.subscribeWhere("quizzes", "teacherId", state.user.id, (docs) => { state.quizzes = docs; onUpdate(); }),
         DB.subscribe("material_logs", (docs) => { state.materialLogs = docs; onUpdate(); }),
         DB.subscribe("quiz_submissions", (docs) => { state.quizSubmissions = docs; onUpdate(); }),
-        DB.subscribeWhere("notifications", "targetUserId", state.user.id, (docs) => { state.notifications = docs; onUpdate(); })
+        DB.subscribeWhere("notifications", "targetUserId", state.user.id, (docs) => { state.notifications = docs; onUpdate(); }),
+        DB.subscribe("settings", (docs) => { state.schoolHeader = docs.find((d) => d.id === "school_header") || null; onUpdate(); }),
+        DB.subscribe("app_config", (docs) => { state.appVersionConfig = docs.find((d) => d.id === "version") || null; onUpdate(); })
       ];
     } else {
       // Developer: akses penuh seluruh koleksi
       activeUnsubs = [
         DB.subscribe("users", (docs) => { state.users = docs; onUpdate(); }),
+        DB.subscribe("allowed_ids", (docs) => { state.allowedIds = docs; onUpdate(); }),
+        DB.subscribe("settings", (docs) => { state.schoolHeader = docs.find((d) => d.id === "school_header") || null; onUpdate(); }),
+        DB.subscribe("app_config", (docs) => { state.appVersionConfig = docs.find((d) => d.id === "version") || null; onUpdate(); }),
         DB.subscribe("subjects", (docs) => { state.subjects = docs; onUpdate(); }),
         DB.subscribe("materials", (docs) => { state.materials = docs; onUpdate(); }),
         DB.subscribe("quizzes", (docs) => { state.quizzes = docs; onUpdate(); }),
@@ -626,6 +814,7 @@
         </div>
 
         <div class="auth-card">
+          ${renderUpdateBannerHtml()}
           <div class="role-switcher">
             <button type="button" class="role-btn ${isGuru ? "active" : ""}" id="switch-guru">👨‍🏫 Guru</button>
             <button type="button" class="role-btn ${!isGuru ? "active" : ""}" id="switch-siswa">🎒 Siswa</button>
@@ -712,6 +901,7 @@
 
     document.getElementById("secret-logo-trigger").onclick = handleSecretLogoTap;
     document.getElementById("auth-open-about").onclick = openAboutModal;
+    bindUpdateButtons(appEl);
     document.getElementById("switch-guru").onclick = () => { state.authRole = "guru"; renderAuthScreen(); };
     document.getElementById("switch-siswa").onclick = () => { state.authRole = "siswa"; renderAuthScreen(); };
     document.getElementById("mode-login").onclick = () => { state.authMode = "login"; renderAuthScreen(); };
@@ -838,6 +1028,7 @@
     const totalWarnings = state.quizSubmissions.filter((s) => myQuizIds.has(s.quizId) && s.status === "late_missed").length;
 
     container.innerHTML = `
+      ${renderUpdateBannerHtml()}
       <div class="stats-grid">
         <div class="stat-card">
           <div class="stat-icon" style="background:var(--primary-soft);color:var(--primary);">📘</div>
@@ -877,6 +1068,7 @@
       </div>
     `;
 
+    bindUpdateButtons(container);
     document.getElementById("qa-new-mat").onclick = () => {
       state.tab = "materials";
       state.materialStep = "pick_subject";
@@ -1745,16 +1937,23 @@
 
     container.innerHTML = `
       <div class="subtabs">
-        <button type="button" class="subtab-btn ${state.monitorSubTab === "materials" ? "active" : ""}" id="mon-tab-mat">📘 Pantau Materi</button>
-        <button type="button" class="subtab-btn ${state.monitorSubTab === "quizzes" ? "active" : ""}" id="mon-tab-quiz">📝 Pantau Soal &amp; Nilai</button>
+        <button type="button" class="subtab-btn ${state.monitorSubTab === "materials" ? "active" : ""}" id="mon-tab-mat">📘 Materi</button>
+        <button type="button" class="subtab-btn ${state.monitorSubTab === "quizzes" ? "active" : ""}" id="mon-tab-quiz">📝 Soal &amp; Nilai</button>
+        <button type="button" class="subtab-btn ${state.monitorSubTab === "prestasi" ? "active" : ""}" id="mon-tab-prestasi">🏆 Prestasi</button>
       </div>
       <div id="monitor-body"></div>
     `;
 
     document.getElementById("mon-tab-mat").onclick = () => { state.monitorSubTab = "materials"; renderGuruMonitor(container); };
     document.getElementById("mon-tab-quiz").onclick = () => { state.monitorSubTab = "quizzes"; renderGuruMonitor(container); };
+    document.getElementById("mon-tab-prestasi").onclick = () => { state.monitorSubTab = "prestasi"; renderGuruMonitor(container); };
 
     const body = document.getElementById("monitor-body");
+    if (state.monitorSubTab === "prestasi") {
+      const targetCls = state.selectedPrestasiClass || state.user.waliKelas || state.classes[0] || "8A";
+      renderPrestasiView(body, targetCls, true);
+      return;
+    }
     if (state.monitorSubTab === "materials") {
       if (!myMats.length) {
         body.innerHTML = `<div class="card empty-state"><div class="es-ico">📘</div><div>Belum ada materi untuk dipantau.</div></div>`;
@@ -1844,15 +2043,21 @@
               let detailText = `NISN ${esc(stu.nisn)} · Belum membuka soal`;
 
               if (sub) {
-                if (sub.status === "late_missed") {
+                if (sub.status === "disqualified") {
+                  statusHtml = `<span class="pill pill-red">🚨 DISKUALIFIKASI</span>`;
+                  scoreHtml = `<div class="score-badge score-bad">0</div>`;
+                  const vCnt = (sub.violationLogs || []).length;
+                  detailText = `NISN ${esc(stu.nisn)} · Terdeteksi ${vCnt}x keluar aplikasi/layar ujian · Nilai: 0`;
+                } else if (sub.status === "late_missed") {
                   statusHtml = `<span class="pill pill-red">⚠️ TERLAMBAT</span>`;
                   scoreHtml = `<div class="score-badge score-bad">${sub.score}</div>`;
                   detailText = `NISN ${esc(stu.nisn)} · ${sub.openedAt ? "Dibuka " + formatDateTime(sub.openedAt) + ", tidak selesai" : "Tidak mengerjakan hingga batas waktu!"}`;
                 } else if (sub.status === "submitted") {
-                  statusHtml = `<span class="pill pill-green">✓ Selesai</span>`;
+                  const vCnt = (sub.violationLogs || []).length;
+                  statusHtml = `<span class="pill pill-green">✓ Selesai</span>${vCnt ? ` <span class="pill pill-amber">⚠️ ${vCnt}x Log</span>` : ""}`;
                   const scCls = sub.score >= 75 ? "score-good" : (sub.score >= 55 ? "score-mid" : "score-bad");
                   scoreHtml = `<div class="score-badge ${scCls}">${sub.score}</div>`;
-                  detailText = `Dibuka: <b>${formatDateTime(sub.openedAt)}</b><br/>Selesai: <b>${formatDateTime(sub.submittedAt)}</b>`;
+                  detailText = `Dibuka: <b>${formatDateTime(sub.openedAt)}</b><br/>Selesai: <b>${formatDateTime(sub.submittedAt)}</b>${sub.retryCount ? `<br/>🔄 Ulang ke-${sub.retryCount}` : ""}`;
                 } else {
                   statusHtml = `<span class="pill pill-amber">⏳ Mengerjakan</span>`;
                   detailText = `Mulai dibuka: <b>${formatDateTime(sub.openedAt)}</b>`;
@@ -1887,16 +2092,25 @@
   }
 
   function openSubmissionInspectModal(quiz, sub) {
+    const vLogs = Array.isArray(sub.violationLogs) ? sub.violationLogs : [];
     openModal(`
       <div class="card-header">
         <h3 class="card-title">Detail Jawaban: ${esc(sub.studentName)}</h3>
         <button type="button" class="btn btn-xs btn-outline" id="ins-close">✕</button>
       </div>
       ${sub.warningIssued ? `<div class="alert-box alert-danger">⚠️ ${esc(sub.warningMessage)}</div>` : ""}
+      ${vLogs.length ? `
+        <div class="alert-box alert-danger" style="font-size:12px;">
+          <div>
+            <b>🛡️ Log Pengawas Anti-Curang (${vLogs.length} kejadian):</b>
+            ${vLogs.map((v, idx) => `<div style="margin-top:3px;">${idx + 1}. [${formatDateTime(v.time)}] ${esc(v.reason)}</div>`).join("")}
+          </div>
+        </div>
+      ` : `<div class="alert-box alert-success" style="font-size:12px;padding:8px 10px;">🛡️ Bersih — tidak ada log keluar aplikasi selama pengerjaan.</div>`}
       <div style="font-size:12px;color:var(--text-muted);margin-bottom:10px;">
         Dibuka: <b>${formatDateTime(sub.openedAt)}</b><br/>
         Dikumpulkan: <b>${formatDateTime(sub.submittedAt)}</b><br/>
-        Status: <b>${esc(sub.status)}</b>
+        Status: <b>${esc(sub.status)}</b>${sub.disqualifyCount ? ` · Pernah diskualifikasi: ${sub.disqualifyCount}x` : ""}
       </div>
       ${(quiz.questions || []).map((q, i) => `
         <div class="question-box" style="padding:10px;">
@@ -1922,6 +2136,157 @@
       await DB.updateDoc("quiz_submissions", sub.id, { score: val });
       closeModal();
       showToast(`Nilai ${sub.studentName} diperbarui menjadi ${val}.`, "success");
+    };
+  }
+
+  // ================= MENU PRESTASI KELAS + UNDUH PDF KOP SEKOLAH =================
+
+  function computeClassLeaderboard(className) {
+    const cls = (className || "").toUpperCase();
+    const students = state.users.filter((u) => u.role === "siswa" && (u.kelas || "").toUpperCase() === cls);
+    const subs = state.quizSubmissions.filter((s) => (s.targetClass || s.studentClass || "").toUpperCase() === cls && s.score !== null && s.score !== undefined);
+
+    // Pastikan siswa yang punya submission tetap masuk meski belum di array users
+    const studentMap = new Map();
+    students.forEach((s) => {
+      studentMap.set(s.id, {
+        id: s.id,
+        nisn: s.nisn || "-",
+        namaLengkap: s.namaLengkap || "Siswa",
+        scores: []
+      });
+    });
+    subs.forEach((sub) => {
+      if (!studentMap.has(sub.studentId)) {
+        studentMap.set(sub.studentId, {
+          id: sub.studentId,
+          nisn: sub.studentNisn || "-",
+          namaLengkap: sub.studentName || "Siswa",
+          scores: []
+        });
+      }
+      studentMap.get(sub.studentId).scores.push(Number(sub.score) || 0);
+    });
+
+    const rows = Array.from(studentMap.values()).map((st) => {
+      const completedCount = st.scores.length;
+      const totalScore = st.scores.reduce((a, b) => a + b, 0);
+      const avgScore = completedCount > 0 ? Math.round(totalScore / completedCount) : 0;
+      return {
+        id: st.id,
+        nisn: st.nisn,
+        namaLengkap: st.namaLengkap,
+        completedCount,
+        totalScore,
+        avgScore
+      };
+    });
+
+    rows.sort((a, b) => b.avgScore - a.avgScore || b.completedCount - a.completedCount || a.namaLengkap.localeCompare(b.namaLengkap));
+    return rows;
+  }
+
+  function renderPrestasiView(container, className, allowClassSwitch = false) {
+    const cls = (className || "8A").toUpperCase();
+    const rows = computeClassLeaderboard(cls);
+    const hdr = state.schoolHeader || {
+      namaSekolah: "SEKOLAH KELASKITA",
+      alamatSekolah: "Alamat belum diatur (Atur melalui menu Kop Sekolah)",
+      kelasInfo: "Kelas " + cls
+    };
+    const isGuruOrDev = state.user && (state.user.role === "guru" || state.user.role === "developer");
+
+    const top1 = rows[0];
+    const top2 = rows[1];
+    const top3 = rows[2];
+
+    container.innerHTML = `
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h3 class="card-title">🏆 Prestasi Kelas ${esc(cls)}</h3>
+            <div style="font-size:11.5px;color:var(--text-muted);">${esc(hdr.namaSekolah)} · ${esc(hdr.alamatSekolah)}</div>
+          </div>
+        </div>
+
+        ${allowClassSwitch ? `
+          <div class="form-group" style="margin-bottom:8px;">
+            <label class="form-label">Pilih Kelas</label>
+            <select class="form-control" id="prestasi-class-select">
+              ${state.classes.map((c) => `<option value="${esc(c)}" ${c.toUpperCase() === cls ? "selected" : ""}>Kelas ${esc(c)}</option>`).join("")}
+            </select>
+          </div>
+        ` : ""}
+
+        <div class="btn-row">
+          <button type="button" class="btn btn-sm btn-primary" id="btn-export-prestasi-pdf">📄 Unduh PDF (Dengan Kop)</button>
+          ${isGuruOrDev ? `<button type="button" class="btn btn-sm btn-outline" id="btn-edit-kop">🏫 Atur Kop Sekolah</button>` : ""}
+        </div>
+      </div>
+
+      ${rows.length >= 1 ? `
+        <div class="podium-wrap">
+          <div class="podium-box podium-2">
+            <div class="podium-medal">🥈</div>
+            <div class="podium-name">${top2 ? esc(top2.namaLengkap) : "-"}</div>
+            <div class="podium-score">${top2 ? top2.avgScore : "-"}</div>
+            <div style="font-size:10.5px;color:var(--text-muted);">Juara 2</div>
+          </div>
+          <div class="podium-box podium-1">
+            <div class="podium-medal">🥇</div>
+            <div class="podium-name">${top1 ? esc(top1.namaLengkap) : "-"}</div>
+            <div class="podium-score">${top1 ? top1.avgScore : "-"}</div>
+            <div style="font-size:10.5px;color:#B45309;font-weight:700;">Juara 1</div>
+          </div>
+          <div class="podium-box podium-3">
+            <div class="podium-medal">🥉</div>
+            <div class="podium-name">${top3 ? esc(top3.namaLengkap) : "-"}</div>
+            <div class="podium-score">${top3 ? top3.avgScore : "-"}</div>
+            <div style="font-size:10.5px;color:var(--text-muted);">Juara 3</div>
+          </div>
+        </div>
+      ` : ""}
+
+      <div class="card">
+        <h4 class="card-title" style="margin-bottom:8px;">Peringkat Teman Sekelas (${rows.length} Siswa)</h4>
+        ${rows.length === 0 ? `<div class="empty-state"><div class="es-ico">🏆</div><div>Belum ada data siswa atau nilai di Kelas ${esc(cls)}.</div></div>` :
+          rows.map((r, idx) => {
+            const isMe = state.user && state.user.id === r.id;
+            const scCls = r.avgScore >= 75 ? "score-good" : (r.avgScore >= 55 ? "score-mid" : "score-bad");
+            const medal = idx === 0 ? "🥇" : (idx === 1 ? "🥈" : (idx === 2 ? "🥉" : `#${idx + 1}`));
+            return `
+              <div class="track-row" style="${isMe ? "background:#EFF6FF;margin:0 -8px;padding:10px 8px;border-radius:10px;" : ""}">
+                <div style="display:flex;align-items:center;gap:10px;">
+                  <div style="width:28px;text-align:center;font-weight:800;font-size:15px;">${medal}</div>
+                  <div>
+                    <div class="track-name">${esc(r.namaLengkap)} ${isMe ? `<span class="pill pill-blue">Anda</span>` : ""}</div>
+                    <div class="track-sub">NISN ${esc(r.nisn)} · ${r.completedCount} soal dinilai · ${esc(window.KelasKitaUtil ? window.KelasKitaUtil.getPredikat(r.avgScore) : "")}</div>
+                  </div>
+                </div>
+                <div class="score-badge ${scCls}">${r.avgScore}</div>
+              </div>
+            `;
+          }).join("")}
+      </div>
+    `;
+
+    const sel = document.getElementById("prestasi-class-select");
+    if (sel) {
+      sel.onchange = (ev) => {
+        state.selectedPrestasiClass = ev.target.value;
+        renderPrestasiView(container, ev.target.value, true);
+      };
+    }
+
+    const editKopBtn = document.getElementById("btn-edit-kop");
+    if (editKopBtn) editKopBtn.onclick = openSchoolHeaderModal;
+
+    document.getElementById("btn-export-prestasi-pdf").onclick = () => {
+      if (!window.KelasKitaPDF) return;
+      const waliName = state.user && state.user.role === "guru" ? state.user.namaLengkap : "";
+      const html = window.KelasKitaPDF.buildLeaderboardPdfHtml(hdr, cls, rows, waliName);
+      window.KelasKitaPDF.exportPdf(html, `Prestasi_Kelas_${cls}`);
+      showToast("Menyiapkan dokumen PDF Prestasi ber-Kop Sekolah...", "success");
     };
   }
 
@@ -1958,6 +2323,9 @@
         <button type="button" class="nav-item ${state.tab === "quizzes" ? "active" : ""}" data-tab="quizzes">
           <span class="nav-ic">📝</span><span>Soal</span>
         </button>
+        <button type="button" class="nav-item ${state.tab === "prestasi" ? "active" : ""}" data-tab="prestasi">
+          <span class="nav-ic">🏆</span><span>Prestasi</span>
+        </button>
         <button type="button" class="nav-item ${state.tab === "profile" ? "active" : ""}" data-tab="profile">
           <span class="nav-ic">👤</span><span>Profil</span>
         </button>
@@ -1968,9 +2336,15 @@
     document.getElementById("btn-open-notifs").onclick = openNotificationDrawerModal;
     document.querySelectorAll(".bottom-nav .nav-item").forEach((btn) => {
       btn.onclick = () => {
+        if (state.examStarted && state.takingQuizId) {
+          showToast("Selesaikan atau kumpulkan soal terlebih dahulu sebelum pindah menu!", "error");
+          return;
+        }
         state.tab = btn.dataset.tab;
         state.viewingMaterialId = null;
         state.takingQuizId = null;
+        state.reviewFilter = null;
+        setExamProctoring(false);
         renderSiswaShell();
       };
     });
@@ -1979,6 +2353,7 @@
     if (state.tab === "home") renderSiswaHome(container);
     else if (state.tab === "materials") renderSiswaMaterials(container);
     else if (state.tab === "quizzes") renderSiswaQuizzes(container);
+    else if (state.tab === "prestasi") renderPrestasiView(container, state.user.kelas, false);
     else if (state.tab === "profile") renderProfileTab(container);
   }
 
@@ -2007,6 +2382,7 @@
       : "-";
 
     container.innerHTML = `
+      ${renderUpdateBannerHtml()}
       ${warnings.length ? `
         <div class="alert-box alert-danger">
           <div style="font-size:22px;">⚠️</div>
@@ -2054,6 +2430,7 @@
         : myMats.slice(0, 2).map((m) => renderStudentMaterialCard(m)).join("")}
     `;
 
+    bindUpdateButtons(container);
     document.getElementById("sh-all-quiz").onclick = () => { state.tab = "quizzes"; renderSiswaShell(); };
     document.getElementById("sh-all-mat").onclick = () => { state.tab = "materials"; renderSiswaShell(); };
     bindStudentCardEvents(container);
@@ -2085,28 +2462,30 @@
   function renderStudentQuizCard(q) {
     const sub = state.quizSubmissions.find((s) => s.quizId === q.id && s.studentId === state.user.id);
     const cd = formatCountdown(q.deadlineAt);
+    const isDisq = sub && sub.status === "disqualified";
     const isLate = sub && sub.status === "late_missed";
     const isDone = sub && sub.status === "submitted";
 
     return `
-      <div class="item-card ${isLate ? "item-warning" : ""}">
+      <div class="item-card ${isLate || isDisq ? "item-warning" : ""}">
         <div class="item-meta">
           <span class="pill pill-purple">${esc(q.subjectName)}</span>
           <span class="pill pill-blue">Kelas ${esc(q.targetClass)}</span>
           ${isDone ? `<span class="pill pill-green">✓ Selesai · Nilai ${sub.score}</span>` : ""}
+          ${isDisq ? `<span class="pill pill-red">🚨 DISKUALIFIKASI · Nilai 0</span>` : ""}
           ${isLate ? `<span class="pill pill-red">⚠️ TERLAMBAT · Nilai ${sub.score}</span>` : ""}
-          ${!isDone && !isLate ? `<span class="pill pill-amber">${sub ? "Sedang Dikerjakan" : "Belum Dikerjakan"}</span>` : ""}
+          ${!isDone && !isLate && !isDisq ? `<span class="pill pill-amber">${sub ? "Sedang Dikerjakan" : "🎮 Mode Game Siap"}</span>` : ""}
         </div>
         <h4 class="item-title">${esc(q.title)}</h4>
-        <div class="countdown-bar ${isDone ? "done" : (cd.expired || isLate ? "expired" : "")}" ${!isDone && !isLate ? `data-countdown="${esc(q.deadlineAt)}"` : ""}>
-          ${isDone ? "✅ Sudah Dikumpulkan" : (cd.expired || isLate ? "⚠️ WAKTU HABIS — NILAI BURUK" : "⏱ Sisa Waktu: " + cd.text)}
+        <div class="countdown-bar ${isDone ? "done" : (cd.expired || isLate || isDisq ? "expired" : "")}" ${!isDone && !isLate && !isDisq ? `data-countdown="${esc(q.deadlineAt)}"` : ""}>
+          ${isDone ? "✅ Sudah Dikumpulkan" : (isDisq ? "🚨 DISKUALIFIKASI — KLIK UNTUK KERJAKAN ULANG" : (cd.expired || isLate ? "⚠️ WAKTU HABIS — NILAI BURUK" : "⏱ Sisa Waktu: " + cd.text))}
         </div>
         <div class="item-info">
           👨‍🏫 ${esc(q.teacherName)} · Batas: ${formatDateTime(q.deadlineAt)} · ${(q.questions || []).length} Soal
         </div>
-        ${isLate ? `<div class="alert-box alert-danger" style="padding:8px 10px;font-size:12px;margin-bottom:8px;">⚠️ ${esc(sub.warningMessage)}</div>` : ""}
-        <button type="button" class="btn btn-sm ${isDone || isLate ? "btn-outline" : "btn-purple"} btn-block" data-open-quiz="${q.id}">
-          ${isDone ? "📄 Lihat Hasil & Nilai" : (isLate ? "⚠️ Lihat Peringatan" : "✍️ Kerjakan Soal Sekarang")}
+        ${isLate || isDisq ? `<div class="alert-box alert-danger" style="padding:8px 10px;font-size:12px;margin-bottom:8px;">⚠️ ${esc(sub.warningMessage)}</div>` : ""}
+        <button type="button" class="btn btn-sm ${isDone ? "btn-outline" : (isDisq ? "btn-danger" : (isLate ? "btn-outline" : "btn-purple"))} btn-block" data-open-quiz="${q.id}">
+          ${isDone ? "🔍 Lihat Nilai & Cek Jawaban Salah" : (isDisq ? "🔄 Lihat Peringatan / Kerjakan Ulang" : (isLate ? "⚠️ Lihat Peringatan" : "🎮 Main & Kerjakan Soal"))}
         </button>
       </div>
     `;
@@ -2191,138 +2570,383 @@
     state.tab = "quizzes";
     state.takingQuizId = quizId;
     state.studentQuizAnswers = {};
+    state.examStarted = false;
+    state.examCurrentIdx = 0;
+    state.examViolations = [];
+    state.examIsRetry = false;
+    state.reviewFilter = null;
+    setExamProctoring(false);
     dismissRelatedNotifications(quizId);
 
     await DB.enforceQuizDeadlines(state.quizzes, state.users, state.quizSubmissions);
     const existing = state.quizSubmissions.find((s) => s.quizId === quizId && s.studentId === state.user.id);
-    if (!existing && DB.nowMs() <= new Date(quiz.deadlineAt).getTime()) {
-      await DB.recordQuizOpened(quiz, state.user);
-    } else if (existing && existing.answers) {
+    if (existing && existing.answers) {
       state.studentQuizAnswers = { ...existing.answers };
     }
     renderSiswaShell();
   }
 
+  function evaluateQuestionCorrect(q, userAns) {
+    const ans = (userAns || "").toString().trim();
+    if (q.type === "mc") {
+      return ans.toUpperCase() === (q.correctAnswer || "").toString().trim().toUpperCase();
+    }
+    if (q.correctAnswer && q.correctAnswer.trim()) {
+      return ans.toLowerCase() === q.correctAnswer.trim().toLowerCase();
+    }
+    return null; // Esai tanpa kunci (dinilai manual)
+  }
+
   function renderSiswaQuizzes(container) {
     if (state.takingQuizId) {
       const quiz = state.quizzes.find((q) => q.id === state.takingQuizId);
-      if (!quiz) { state.takingQuizId = null; renderSiswaQuizzes(container); return; }
+      if (!quiz) { state.takingQuizId = null; setExamProctoring(false); renderSiswaQuizzes(container); return; }
       const sub = state.quizSubmissions.find((s) => s.quizId === quiz.id && s.studentId === state.user.id);
       const cd = formatCountdown(quiz.deadlineAt);
       const isDone = sub && sub.status === "submitted";
-      const isLate = (sub && sub.status === "late_missed") || (!isDone && cd.expired);
+      const isDisq = sub && sub.status === "disqualified";
+      const isLate = (sub && sub.status === "late_missed") || (!isDone && !isDisq && cd.expired);
 
-      container.innerHTML = `
-        <div class="card">
-          <div class="card-header">
-            <button type="button" class="btn btn-xs btn-outline" id="sq-back">← Daftar Soal</button>
-            <span class="pill pill-purple">${esc(quiz.subjectName)}</span>
-          </div>
-          <h2 style="margin:6px 0 4px;font-size:17px;">${esc(quiz.title)}</h2>
-          <div class="countdown-bar ${isDone ? "done" : (isLate ? "expired" : "")}" ${!isDone && !isLate ? `data-countdown="${esc(quiz.deadlineAt)}"` : ""}>
-            ${isDone ? `✅ Selesai · Nilai Anda: ${sub.score}` : (isLate ? "⚠️ WAKTU HABIS — TERLAMBAT!" : "⏱ Sisa Waktu: " + cd.text)}
-          </div>
-          ${quiz.videoUrl && window.KelasKitaBuildVideoHtml ? window.KelasKitaBuildVideoHtml(quiz.videoUrl, "Video Soal: " + quiz.title) : ""}
-          <div class="doc-reader" style="font-size:13px;color:#334155;">${quiz.descriptionHtml || ""}</div>
-          <div style="font-size:11.5px;color:var(--text-muted);margin-top:6px;">
-            👨‍🏫 ${esc(quiz.teacherName)} · Batas: ${formatDateTime(quiz.deadlineAt)}
-          </div>
-        </div>
+      // 1. LAYAR HASIL SELESAI + CEK JAWABAN SALAH
+      if (isDone) {
+        setExamProctoring(false);
+        const questions = quiz.questions || [];
+        const evaluated = questions.map((q, idx) => {
+          const qKey = q.id || idx;
+          const ans = (sub.answers && sub.answers[qKey]) || "";
+          return { q, idx, ans, isCorrect: evaluateQuestionCorrect(q, ans) };
+        });
+        const wrongItems = evaluated.filter((e) => e.isCorrect === false);
+        const stars = sub.score >= 90 ? "⭐⭐⭐" : (sub.score >= 75 ? "⭐⭐" : (sub.score >= 55 ? "⭐" : "💪"));
+        const praise = sub.score >= 90 ? "Luar Biasa!" : (sub.score >= 75 ? "Kerja Hebat!" : (sub.score >= 55 ? "Cukup Baik!" : "Ayo Pelajari Lagi!"));
 
-        ${isLate ? `
-          <div class="alert-box alert-danger">
-            <div style="font-size:24px;">🚨</div>
-            <div>
-              <b>PERINGATAN KERAS: BATAS WAKTU TERLEWATI!</b><br/>
-              ${esc((sub && sub.warningMessage) || "Anda tidak menyelesaikan soal tepat waktu sehingga mendapat nilai buruk (0).")}<br/>
-              <div style="margin-top:6px;font-size:16px;font-weight:800;">Nilai Otomatis: ${(sub && sub.score !== null) ? sub.score : (quiz.latePenaltyScore || 0)} / 100 (BURUK)</div>
+        const listToShow = state.reviewFilter === "wrong" ? wrongItems : evaluated;
+
+        container.innerHTML = `
+          <div class="card">
+            <div class="card-header">
+              <button type="button" class="btn btn-xs btn-outline" id="sq-back">← Daftar Soal</button>
+              <span class="pill pill-purple">${esc(quiz.subjectName)}</span>
+            </div>
+            <div style="text-align:center;padding:8px 0;">
+              <div class="stars-burst">${stars}</div>
+              <h2 style="margin:2px 0;">${praise}</h2>
+              <div style="font-size:34px;font-weight:900;color:var(--primary);">${sub.score} <span style="font-size:15px;color:var(--text-muted);">/ 100</span></div>
+              <div style="font-size:12px;color:var(--text-muted);margin-top:4px;">
+                Dibuka: ${formatDateTime(sub.openedAt)} · Selesai: ${formatDateTime(sub.submittedAt)}
+              </div>
+            </div>
+            <div class="btn-row" style="margin-top:10px;">
+              <button type="button" class="btn btn-sm ${state.reviewFilter === "wrong" ? "btn-danger" : "btn-outline"}" id="btn-rev-wrong">
+                ❌ Cek Jawaban Salah (${wrongItems.length})
+              </button>
+              <button type="button" class="btn btn-sm ${state.reviewFilter === "all" ? "btn-primary" : "btn-outline"}" id="btn-rev-all">
+                📋 Semua Pembahasan (${evaluated.length})
+              </button>
             </div>
           </div>
-        ` : ""}
 
-        ${isDone ? `
-          <div class="alert-box alert-success">
-            <div style="font-size:24px;">🏆</div>
-            <div>
-              <b>Jawaban Berhasil Dikumpulkan!</b><br/>
-              Dibuka: ${formatDateTime(sub.openedAt)}<br/>
-              Dikumpulkan: ${formatDateTime(sub.submittedAt)}<br/>
-              <div style="margin-top:6px;font-size:17px;font-weight:800;">Nilai Anda: ${sub.score} / 100</div>
+          ${state.reviewFilter ? `
+            <div class="section-title">
+              <span>${state.reviewFilter === "wrong" ? "Daftar Jawaban Salah Anda" : "Pembahasan Seluruh Soal"}</span>
             </div>
-          </div>
-        ` : ""}
+            ${listToShow.length === 0 ? `
+              <div class="card alert-box alert-success" style="margin-bottom:10px;">
+                🎉 Selamat! Tidak ada jawaban yang salah — semua soal dijawab benar!
+              </div>
+            ` : listToShow.map((e) => {
+              const cls = e.isCorrect === true ? "rev-correct" : (e.isCorrect === false ? "rev-wrong" : "");
+              const badge = e.isCorrect === true
+                ? `<span class="pill pill-green">✅ Benar</span>`
+                : (e.isCorrect === false ? `<span class="pill pill-red">❌ Salah</span>` : `<span class="pill pill-amber">⏳ Esai</span>`);
+              const userLabel = e.q.type === "mc" && e.ans && e.q.options && e.q.options[e.ans]
+                ? `${e.ans}. ${e.q.options[e.ans]}` : (e.ans || "(Tidak dijawab)");
+              const keyLabel = e.q.type === "mc" && e.q.correctAnswer && e.q.options && e.q.options[e.q.correctAnswer]
+                ? `${e.q.correctAnswer}. ${e.q.options[e.q.correctAnswer]}` : (e.q.correctAnswer || "Dinilai oleh Guru");
 
-        ${!isLate && !isDone ? `
-          <form id="student-quiz-form">
-            ${(quiz.questions || []).map((q, idx) => {
-              const qKey = q.id || idx;
-              const currentAns = state.studentQuizAnswers[qKey] || "";
               return `
-                <div class="card">
+                <div class="review-item ${cls}">
                   <div class="item-meta">
-                    <span class="pill pill-blue">Soal #${idx + 1}</span>
-                    <span class="pill pill-gray">Bobot ${q.points || 20} poin</span>
+                    <span class="pill pill-blue">Soal #${e.idx + 1}</span>
+                    ${badge}
                   </div>
-                  <div class="doc-reader" style="margin-bottom:10px;">${q.promptHtml || ""}</div>
-
-                  ${q.type === "mc" ? `
-                    <div>
-                      ${["A", "B", "C", "D"].map((opt) => `
-                        <label class="option-choice ${currentAns === opt ? "selected" : ""}" data-qopt="${esc(qKey)}" data-val="${opt}">
-                          <input type="radio" name="ans_${esc(qKey)}" value="${opt}" ${currentAns === opt ? "checked" : ""} class="hidden" />
-                          <span class="option-letter">${opt}</span>
-                          <span>${esc((q.options && q.options[opt]) || "")}</span>
-                        </label>
-                      `).join("")}
-                    </div>
-                  ` : `
-                    <textarea class="form-control" data-qtext="${esc(qKey)}" placeholder="Ketik jawaban Anda di sini...">${esc(currentAns)}</textarea>
-                  `}
+                  <div class="doc-reader" style="font-size:13.5px;margin-bottom:8px;">${e.q.promptHtml || ""}</div>
+                  <div style="font-size:12.5px;">
+                    <div>Jawaban Anda: <b style="color:${e.isCorrect === false ? "var(--danger)" : "var(--text)"};">${esc(userLabel)}</b></div>
+                    <div style="margin-top:3px;">Kunci Jawaban Benar: <b style="color:var(--emerald);">${esc(keyLabel)}</b></div>
+                  </div>
                 </div>
               `;
             }).join("")}
+          ` : ""}
+        `;
 
-            <button type="submit" class="btn btn-success btn-block" style="padding:13px;">
-              ✅ Kumpulkan Jawaban Sekarang
+        document.getElementById("sq-back").onclick = () => { state.takingQuizId = null; state.reviewFilter = null; renderSiswaShell(); };
+        document.getElementById("btn-rev-wrong").onclick = () => { state.reviewFilter = "wrong"; renderSiswaQuizzes(container); };
+        document.getElementById("btn-rev-all").onclick = () => { state.reviewFilter = "all"; renderSiswaQuizzes(container); };
+        return;
+      }
+
+      // 2. LAYAR DISKUALIFIKASI (NILAI 0 + NOTIF MERAH + OPSI KERJAKAN ULANG ACAK)
+      if (isDisq) {
+        setExamProctoring(false);
+        const vLogs = Array.isArray(sub.violationLogs) ? sub.violationLogs : [];
+        container.innerHTML = `
+          <div class="card shake-anim">
+            <div class="card-header">
+              <button type="button" class="btn btn-xs btn-outline" id="sq-back">← Daftar Soal</button>
+              <span class="pill pill-red">🚨 DISKUALIFIKASI</span>
+            </div>
+            <div class="alert-box alert-danger" style="margin-top:8px;">
+              <div style="font-size:28px;">🚨</div>
+              <div>
+                <b>ANDA DIDISKUALIFIKASI!</b><br/>
+                ${esc(sub.warningMessage || "Terdeteksi membuka aplikasi lain / keluar layar saat mengerjakan soal.")}<br/>
+                <div style="margin-top:8px;font-size:18px;font-weight:900;">Nilai: 0 / 100</div>
+              </div>
+            </div>
+            ${vLogs.length ? `
+              <div style="font-size:12px;color:#7F1D1D;background:#FFF5F5;padding:10px;border-radius:10px;margin-bottom:12px;">
+                <b>Log Pengawas yang Dikirim ke Guru:</b>
+                ${vLogs.map((v, i) => `<div>${i + 1}. [${formatDateTime(v.time)}] ${esc(v.reason)}</div>`).join("")}
+              </div>
+            ` : ""}
+            ${!cd.expired ? `
+              <button type="button" class="btn btn-warning btn-block" id="btn-retry-quiz">
+                🔄 Kerjakan Ulang Soal (Urutan Soal Diacak)
+              </button>
+            ` : `<div style="font-size:12px;color:var(--danger);text-align:center;font-weight:700;">Batas waktu telah habis — tidak dapat mengerjakan ulang.</div>`}
+          </div>
+        `;
+        document.getElementById("sq-back").onclick = () => { state.takingQuizId = null; renderSiswaShell(); };
+        const retryBtn = document.getElementById("btn-retry-quiz");
+        if (retryBtn) {
+          retryBtn.onclick = () => {
+            showConfirmModal(
+              "Kerjakan ulang soal dari awal? Urutan soal akan diacak dan pengawasan anti-curang kembali aktif.",
+              async () => {
+                await DB.resetSubmissionForRetry(quiz, state.user);
+                state.studentQuizAnswers = {};
+                state.examViolations = [];
+                state.examIsRetry = true;
+                state.examStarted = false;
+                state.examCurrentIdx = 0;
+                renderSiswaShell();
+              },
+              "Kerjakan Ulang Soal"
+            );
+          };
+        }
+        return;
+      }
+
+      // 3. LAYAR TERLAMBAT / WAKTU HABIS
+      if (isLate) {
+        setExamProctoring(false);
+        container.innerHTML = `
+          <div class="card">
+            <div class="card-header">
+              <button type="button" class="btn btn-xs btn-outline" id="sq-back">← Daftar Soal</button>
+              <span class="pill pill-red">WAKTU HABIS</span>
+            </div>
+            <h2 style="margin:6px 0;">${esc(quiz.title)}</h2>
+            <div class="alert-box alert-danger">
+              <div style="font-size:24px;">🚨</div>
+              <div>
+                <b>PERINGATAN KERAS: BATAS WAKTU TERLEWATI!</b><br/>
+                ${esc((sub && sub.warningMessage) || "Anda tidak menyelesaikan soal tepat waktu sehingga mendapat nilai buruk (0).")}<br/>
+                <div style="margin-top:6px;font-size:16px;font-weight:800;">Nilai Otomatis: ${(sub && sub.score !== null) ? sub.score : (quiz.latePenaltyScore || 0)} / 100 (BURUK)</div>
+              </div>
+            </div>
+          </div>
+        `;
+        document.getElementById("sq-back").onclick = () => { state.takingQuizId = null; renderSiswaShell(); };
+        return;
+      }
+
+      // 4. LAYAR BRIEFING PERINGATAN ANTI-CURANG SEBELUM MULAI
+      if (!state.examStarted) {
+        setExamProctoring(false);
+        container.innerHTML = `
+          <div class="card game-card-stage">
+            <div class="card-header">
+              <button type="button" class="btn btn-xs btn-outline" id="sq-back">← Daftar Soal</button>
+              <span class="pill pill-purple">${esc(quiz.subjectName)}</span>
+            </div>
+            <h2 style="margin:6px 0 4px;font-size:18px;">🎮 ${esc(quiz.title)}</h2>
+            <div class="countdown-bar" data-countdown="${esc(quiz.deadlineAt)}">⏱ Sisa Waktu: ${cd.text}</div>
+            ${quiz.videoUrl && window.KelasKitaBuildVideoHtml ? window.KelasKitaBuildVideoHtml(quiz.videoUrl, "Video Pengantar Soal: " + quiz.title) : ""}
+            <div class="doc-reader" style="font-size:13px;color:#334155;margin-bottom:10px;">${quiz.descriptionHtml || ""}</div>
+
+            <div class="alert-box alert-danger" style="font-size:12.5px;">
+              <div style="font-size:22px;">🛡️</div>
+              <div>
+                <b>PERINGATAN PENGAWAS ANTI-MENCONTEK!</b><br/>
+                • Dilarang membuka browser/aplikasi lain, split-screen, atau mengambil screenshot selama mengerjakan.<br/>
+                • Aktivitas keluar layar otomatis tercatat di <b>Log Pengumpulan</b> yang dikirim ke Guru.<br/>
+                • Pelanggaran 1x = <b>Peringatan Kuning</b>. Pelanggaran ke-2 = <b>DISKUALIFIKASI otomatis (Nilai 0 + Notifikasi Merah)</b>.
+              </div>
+            </div>
+
+            <button type="button" class="btn btn-purple btn-block" id="btn-start-game-quiz" style="padding:13px;font-size:15px;">
+              🚀 Saya Mengerti &amp; Mulai Tantangan (${(quiz.questions || []).length} Soal)
             </button>
-          </form>
-        ` : ""}
+          </div>
+        `;
+        document.getElementById("sq-back").onclick = () => { state.takingQuizId = null; renderSiswaShell(); };
+        document.getElementById("btn-start-game-quiz").onclick = async () => {
+          const origQs = (quiz.questions || []).map((q, idx) => ({ ...q, _origKey: q.id || idx }));
+          state.examQuestionsOrdered = state.examIsRetry && window.KelasKitaUtil
+            ? window.KelasKitaUtil.shuffleArray(origQs)
+            : origQs;
+          state.examCurrentIdx = 0;
+          state.examStarted = true;
+          setExamProctoring(true);
+          if (window.KelasKitaFX) window.KelasKitaFX.playStart();
+          await DB.recordQuizOpened(quiz, state.user);
+          renderSiswaQuizzes(container);
+        };
+        return;
+      }
+
+      // 5. MODE GAME INTERAKTIF PER SOAL (ANIMASI + EFEK SUARA + ANTI-COPY)
+      const qList = state.examQuestionsOrdered.length ? state.examQuestionsOrdered : (quiz.questions || []).map((q, idx) => ({ ...q, _origKey: q.id || idx }));
+      const curIdx = Math.max(0, Math.min(qList.length - 1, state.examCurrentIdx));
+      const curQ = qList[curIdx];
+      const qKey = curQ._origKey;
+      const curAns = state.studentQuizAnswers[qKey] || "";
+      const answeredCount = qList.filter((item) => {
+        const v = state.studentQuizAnswers[item._origKey];
+        return v !== undefined && String(v).trim() !== "";
+      }).length;
+      const pct = qList.length ? Math.round((answeredCount / qList.length) * 100) : 0;
+      const isMuted = window.KelasKitaFX && window.KelasKitaFX.isMuted();
+
+      container.innerHTML = `
+        <div class="exam-locked" id="exam-lock-zone">
+          <div class="game-hud">
+            <div class="game-hud-top">
+              <div>
+                <div style="font-size:11px;opacity:0.85;">🛡️ Pengawas Aktif · Soal ${curIdx + 1} dari ${qList.length}</div>
+                <div style="font-weight:800;font-size:13.5px;" data-countdown="${esc(quiz.deadlineAt)}">⏱ Sisa Waktu: ${cd.text}</div>
+              </div>
+              <div style="display:flex;gap:6px;align-items:center;">
+                ${state.examViolations.length ? `<span class="pill pill-red">⚠️ ${state.examViolations.length}/2</span>` : `<span class="pill pill-green">🛡️ Aman</span>`}
+                <button type="button" class="icon-btn" id="btn-toggle-sfx" style="width:32px;height:32px;font-size:15px;" title="Suara Game">
+                  ${isMuted ? "🔇" : "🔊"}
+                </button>
+              </div>
+            </div>
+            <div class="game-progress-track">
+              <div class="game-progress-fill" style="width:${pct}%;"></div>
+            </div>
+            <div class="game-dots">
+              ${qList.map((item, i) => {
+                const isAns = String(state.studentQuizAnswers[item._origKey] || "").trim() !== "";
+                return `<button type="button" class="game-dot ${i === curIdx ? "current" : (isAns ? "answered" : "")}" data-jump-q="${i}">${i + 1}</button>`;
+              }).join("")}
+            </div>
+          </div>
+
+          <div class="card game-card-stage">
+            <div class="item-meta">
+              <span class="pill pill-purple">Pertanyaan #${curIdx + 1}</span>
+              <span class="pill pill-blue">Bobot ${curQ.points || 20} Poin</span>
+            </div>
+            <div class="doc-reader" style="margin-bottom:14px;font-size:15px;">${curQ.promptHtml || ""}</div>
+
+            ${curQ.type === "mc" ? `
+              <div>
+                ${["A", "B", "C", "D"].map((opt) => `
+                  <div class="game-opt ${curAns === opt ? "selected" : ""}" data-gopt="${opt}">
+                    <span class="option-letter">${opt}</span>
+                    <span style="flex:1;font-weight:600;">${esc((curQ.options && curQ.options[opt]) || "")}</span>
+                    ${curAns === opt ? `<span style="font-size:16px;">✅</span>` : ""}
+                  </div>
+                `).join("")}
+              </div>
+            ` : `
+              <textarea class="form-control" id="game-short-input" rows="4" placeholder="Ketik jawaban singkat / esai Anda di sini...">${esc(curAns)}</textarea>
+            `}
+          </div>
+
+          <div class="btn-row" style="margin-top:10px;">
+            ${curIdx > 0 ? `<button type="button" class="btn btn-outline" id="btn-prev-q">← Sebelumnya</button>` : ""}
+            ${curIdx < qList.length - 1
+              ? `<button type="button" class="btn btn-primary" id="btn-next-q">Soal Berikutnya →</button>`
+              : `<button type="button" class="btn btn-success" id="btn-finish-game-quiz">🏁 Kumpulkan Jawaban (${answeredCount}/${qList.length})</button>`}
+          </div>
+        </div>
       `;
 
-      document.getElementById("sq-back").onclick = () => {
-        state.takingQuizId = null;
-        renderSiswaShell();
+      // Blokir copy & klik kanan pada teks soal
+      const lockZone = document.getElementById("exam-lock-zone");
+      if (lockZone) {
+        lockZone.oncopy = (e) => { e.preventDefault(); showToast("Menyalin teks soal dinonaktifkan saat ujian!", "error"); };
+        lockZone.oncontextmenu = (e) => e.preventDefault();
+      }
+
+      document.getElementById("btn-toggle-sfx").onclick = () => {
+        if (window.KelasKitaFX) window.KelasKitaFX.setMuted(!window.KelasKitaFX.isMuted());
+        renderSiswaQuizzes(container);
       };
 
-      const form = document.getElementById("student-quiz-form");
-      if (form) {
-        form.querySelectorAll("[data-qopt]").forEach((lbl) => {
-          lbl.onclick = () => {
-            const qk = lbl.dataset.qopt;
-            const val = lbl.dataset.val;
-            state.studentQuizAnswers[qk] = val;
-            form.querySelectorAll(`[data-qopt="${qk}"]`).forEach((o) => {
-              o.classList.toggle("selected", o.dataset.val === val);
-            });
-          };
-        });
-        form.querySelectorAll("[data-qtext]").forEach((ta) => {
-          ta.oninput = () => {
-            state.studentQuizAnswers[ta.dataset.qtext] = ta.value;
-          };
-        });
-        form.onsubmit = (ev) => {
-          ev.preventDefault();
-          showConfirmModal("Kumpulkan jawaban Anda sekarang?", async () => {
-            const result = await DB.submitQuizAnswers(quiz, state.user, state.studentQuizAnswers);
-            showToast(`Jawaban dikumpulkan! Nilai Anda: ${result.score}`, result.warningIssued ? "error" : "success");
-            renderSiswaShell();
-          }, "Kumpulkan Jawaban");
+      container.querySelectorAll("[data-jump-q]").forEach((dot) => {
+        dot.onclick = () => {
+          if (window.KelasKitaFX) window.KelasKitaFX.playStep();
+          state.examCurrentIdx = parseInt(dot.dataset.jumpQ, 10);
+          renderSiswaQuizzes(container);
+        };
+      });
+
+      container.querySelectorAll("[data-gopt]").forEach((optEl) => {
+        optEl.onclick = () => {
+          state.studentQuizAnswers[qKey] = optEl.dataset.gopt;
+          if (window.KelasKitaFX) window.KelasKitaFX.playSelect();
+          renderSiswaQuizzes(container);
+        };
+      });
+
+      const shortInp = document.getElementById("game-short-input");
+      if (shortInp) {
+        shortInp.oninput = () => { state.studentQuizAnswers[qKey] = shortInp.value; };
+      }
+
+      const prevBtn = document.getElementById("btn-prev-q");
+      if (prevBtn) prevBtn.onclick = () => { if (window.KelasKitaFX) window.KelasKitaFX.playStep(); state.examCurrentIdx--; renderSiswaQuizzes(container); };
+
+      const nextBtn = document.getElementById("btn-next-q");
+      if (nextBtn) nextBtn.onclick = () => { if (window.KelasKitaFX) window.KelasKitaFX.playStep(); state.examCurrentIdx++; renderSiswaQuizzes(container); };
+
+      const finBtn = document.getElementById("btn-finish-game-quiz");
+      if (finBtn) {
+        finBtn.onclick = () => {
+          showConfirmModal(
+            `Anda telah menjawab ${answeredCount} dari ${qList.length} soal. Kumpulkan jawaban Anda sekarang?`,
+            async () => {
+              setExamProctoring(false);
+              state.examStarted = false;
+              const result = await DB.submitQuizAnswers(quiz, state.user, state.studentQuizAnswers, {
+                violationLogs: state.examViolations,
+                isRetry: state.examIsRetry
+              });
+              if (result.score >= 75 && window.KelasKitaFX) {
+                window.KelasKitaFX.playVictory();
+                window.KelasKitaFX.launchConfetti();
+              } else if (window.KelasKitaFX) {
+                window.KelasKitaFX.playFail();
+              }
+              showToast(`Jawaban dikumpulkan! Nilai Anda: ${result.score}`, result.warningIssued ? "error" : "success");
+              renderSiswaShell();
+            },
+            "Kumpulkan Jawaban"
+          );
         };
       }
       return;
     }
 
+    setExamProctoring(false);
     const myQuizzes = getMyClassQuizzes();
     container.innerHTML = `
       <div class="section-title"><span>Soal &amp; Tugas Kelas ${esc(state.user.kelas)} (${myQuizzes.length})</span></div>
@@ -2392,12 +3016,20 @@
         <div class="track-row"><span class="track-sub">Versi Aplikasi</span><b>v${esc(APP_INFO.version)}</b></div>
       </div>
 
+      ${isGuru ? `
+        <button type="button" class="btn btn-primary btn-block" id="btn-profile-kop" style="margin-bottom:10px;">
+          🏫 Atur Kop Sekolah (Nama, Alamat &amp; Kelas)
+        </button>
+      ` : ""}
+
       <button type="button" class="btn btn-soft btn-block" id="btn-profile-about" style="margin-bottom:10px;">
         ℹ️ Tentang Aplikasi (About)
       </button>
 
       <button type="button" class="btn btn-danger btn-block" id="btn-logout">🚪 Keluar dari Aplikasi</button>
     `;
+    const kopBtn = document.getElementById("btn-profile-kop");
+    if (kopBtn) kopBtn.onclick = openSchoolHeaderModal;
     document.getElementById("btn-profile-about").onclick = openAboutModal;
     document.getElementById("btn-logout").onclick = () => {
       showConfirmModal("Apakah Anda yakin ingin keluar dari akun?", logout, "Keluar Aplikasi");
@@ -2406,6 +3038,130 @@
 
   // ================= SHELL DEVELOPER (KHUSUS HENDRO) =================
 
+  function openDevUserDetailModal(user) {
+    const isGuru = user.role === "guru";
+    openModal(`
+      <div class="card-header">
+        <h3 class="card-title">${isGuru ? "👨‍🏫 Detail Biodata Guru" : "🎒 Detail Biodata Siswa"}</h3>
+        <button type="button" class="btn btn-xs btn-outline" id="dud-close">✕</button>
+      </div>
+      <form id="dev-edit-user-form">
+        <div class="form-group">
+          <label class="form-label">${isGuru ? "NISP" : "NISN"}</label>
+          <input type="text" class="form-control" value="${esc(isGuru ? user.nisp : user.nisn)}" disabled />
+        </div>
+        <div class="form-group">
+          <label class="form-label">Nama Lengkap</label>
+          <input type="text" class="form-control" id="dud-nama" value="${esc(user.namaLengkap || "")}" required />
+        </div>
+        <div class="form-group">
+          <label class="form-label">TTL (Tempat, Tanggal Lahir)</label>
+          <input type="text" class="form-control" id="dud-ttl" value="${esc(user.ttl || "")}" />
+        </div>
+        <div class="form-group">
+          <label class="form-label">Alamat</label>
+          <textarea class="form-control" id="dud-alamat">${esc(user.alamat || "")}</textarea>
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label class="form-label">${isGuru ? "Wali Kelas" : "Kelas"}</label>
+            <input type="text" class="form-control" id="dud-kelas" value="${esc(isGuru ? (user.waliKelas || "") : (user.kelas || ""))}" />
+          </div>
+          <div class="form-group">
+            <label class="form-label">No. HP</label>
+            <input type="text" class="form-control" id="dud-hp" value="${esc(user.noHp || "")}" />
+          </div>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Password Tersimpan (Edit / Reset)</label>
+          <div style="display:flex;gap:6px;">
+            <input type="text" class="form-control" id="dud-pass" value="${esc(user.password || "(Terdaftar sebelum v1.2)")}" minlength="6" />
+            <button type="button" class="btn btn-xs btn-warning" id="dud-reset-pass" title="Reset ke default">Reset</button>
+          </div>
+          <div style="font-size:11px;color:var(--text-muted);margin-top:3px;">
+            Terdaftar pada: ${formatDateTime(user.createdAt)}${user.authEmail ? `<br/>Email Auth: <code>${esc(user.authEmail)}</code>` : ""}
+          </div>
+        </div>
+        <div class="btn-row">
+          <button type="submit" class="btn btn-primary">💾 Simpan Biodata</button>
+          <button type="button" class="btn btn-danger" id="dud-delete">🗑️ Hapus Akun</button>
+        </div>
+      </form>
+    `);
+
+    document.getElementById("dud-close").onclick = closeModal;
+    document.getElementById("dud-reset-pass").onclick = () => {
+      const defPass = isGuru ? "guru1234" : "siswa1234";
+      document.getElementById("dud-pass").value = defPass;
+      showToast(`Password diisi reset default (${defPass}). Klik Simpan Biodata.`, "success");
+    };
+    document.getElementById("dev-edit-user-form").onsubmit = async (ev) => {
+      ev.preventDefault();
+      const patch = {
+        namaLengkap: document.getElementById("dud-nama").value.trim(),
+        ttl: document.getElementById("dud-ttl").value.trim(),
+        alamat: document.getElementById("dud-alamat").value.trim(),
+        noHp: document.getElementById("dud-hp").value.trim(),
+        password: document.getElementById("dud-pass").value.trim()
+      };
+      if (isGuru) patch.waliKelas = document.getElementById("dud-kelas").value.trim().toUpperCase();
+      else patch.kelas = document.getElementById("dud-kelas").value.trim().toUpperCase();
+
+      await DB.updateDoc("users", user.id, patch);
+      closeModal();
+      showToast("Biodata & password berhasil diperbarui!", "success");
+    };
+    document.getElementById("dud-delete").onclick = () => {
+      showConfirmModal(`Hapus akun "${user.namaLengkap}" secara permanen?`, async () => {
+        await DB.deleteDoc("users", user.id);
+        showToast("Akun berhasil dihapus.");
+      }, "Hapus Akun");
+    };
+  }
+
+  function openAllowedIdModal(existing = null) {
+    openModal(`
+      <div class="card-header">
+        <h3 class="card-title">${existing ? "✏️ Edit NISP / NISN" : "➕ Tambah NISP / NISN Resmi"}</h3>
+        <button type="button" class="btn btn-xs btn-outline" id="aid-close">✕</button>
+      </div>
+      <form id="aid-form">
+        <div class="form-group">
+          <label class="form-label">Jenis Pengguna *</label>
+          <select class="form-control" id="aid-role" ${existing ? "disabled" : ""}>
+            <option value="guru" ${existing && existing.role === "guru" ? "selected" : ""}>👨‍🏫 Guru (NISP)</option>
+            <option value="siswa" ${existing && existing.role === "siswa" ? "selected" : ""}>🎒 Siswa (NISN)</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Nomor NISP / NISN *</label>
+          <input type="text" class="form-control" id="aid-code" value="${esc(existing ? existing.code : "")}" placeholder="Masukkan nomor NISP atau NISN" required />
+        </div>
+        <div class="form-group">
+          <label class="form-label">Nama / Catatan (Opsional)</label>
+          <input type="text" class="form-control" id="aid-note" value="${esc(existing ? existing.note : "")}" placeholder="Contoh: Ibu Ani - Guru Matematika / Ahmad 7A" />
+        </div>
+        <button type="submit" class="btn btn-primary btn-block">💾 Simpan ke Daftar Resmi</button>
+      </form>
+    `);
+    document.getElementById("aid-close").onclick = closeModal;
+    document.getElementById("aid-form").onsubmit = async (ev) => {
+      ev.preventDefault();
+      try {
+        await DB.saveAllowedId({
+          role: existing ? existing.role : document.getElementById("aid-role").value,
+          code: document.getElementById("aid-code").value,
+          note: document.getElementById("aid-note").value,
+          oldId: existing ? existing.id : null
+        });
+        closeModal();
+        showToast("Daftar NISP/NISN berhasil disimpan!", "success");
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    };
+  }
+
   function renderDeveloperShell() {
     appEl.innerHTML = `
       <header class="topbar topbar-dev">
@@ -2413,7 +3169,7 @@
           <div class="topbar-avatar">🛠️</div>
           <div>
             <div class="topbar-title">Developer Console — KelasKita</div>
-            <div class="topbar-sub">${esc(state.user.email)}</div>
+            <div class="topbar-sub">${esc(state.user.email)} · v${esc(APP_INFO.version)}</div>
           </div>
         </div>
         <div class="topbar-actions">
@@ -2427,11 +3183,14 @@
         <button type="button" class="nav-item ${state.devTab === "overview" ? "active" : ""}" data-dtab="overview">
           <span class="nav-ic">📊</span><span>Ringkasan</span>
         </button>
-        <button type="button" class="nav-item ${state.devTab === "users" ? "active" : ""}" data-dtab="users">
-          <span class="nav-ic">👥</span><span>Akun</span>
+        <button type="button" class="nav-item ${state.devTab === "whitelist" ? "active" : ""}" data-dtab="whitelist">
+          <span class="nav-ic">🔑</span><span>NISP/NISN</span>
         </button>
-        <button type="button" class="nav-item ${state.devTab === "content" ? "active" : ""}" data-dtab="content">
-          <span class="nav-ic">📚</span><span>Konten</span>
+        <button type="button" class="nav-item ${state.devTab === "users" ? "active" : ""}" data-dtab="users">
+          <span class="nav-ic">👥</span><span>Biodata</span>
+        </button>
+        <button type="button" class="nav-item ${state.devTab === "version" ? "active" : ""}" data-dtab="version">
+          <span class="nav-ic">🚀</span><span>Versi</span>
         </button>
         <button type="button" class="nav-item ${state.devTab === "firestore" ? "active" : ""}" data-dtab="firestore">
           <span class="nav-ic">🔥</span><span>Firestore</span>
@@ -2456,37 +3215,121 @@
         <div class="alert-box alert-info">
           <div>
             <b>Status Koneksi Firestore:</b> ${state.dbMode === "cloud" ? "☁️ Terhubung Firebase Cloud Firestore" : "⚡ Mode Firestore Lokal (Emulator Sandbox)"}<br/>
-            <span style="font-size:11.5px;">Akses halaman ini tersembunyi (7x ketuk logo di halaman login / Ctrl+Shift+D).</span>
+            <span style="font-size:11.5px;">Akses halaman ini tersembunyi (7x ketuk logo 🎓 / Ctrl+Shift+D).</span>
           </div>
         </div>
         <div class="stats-grid">
           <div class="stat-card"><div class="stat-icon" style="background:var(--primary-soft);">👨‍🏫</div><div><div class="stat-val">${gurus.length}</div><div class="stat-lbl">Total Guru</div></div></div>
           <div class="stat-card"><div class="stat-icon" style="background:var(--emerald-soft);">🎒</div><div><div class="stat-val">${siswas.length}</div><div class="stat-lbl">Total Siswa</div></div></div>
-          <div class="stat-card"><div class="stat-icon" style="background:var(--purple-soft);">📘</div><div><div class="stat-val">${state.materials.length}</div><div class="stat-lbl">Total Materi</div></div></div>
-          <div class="stat-card"><div class="stat-icon" style="background:var(--amber-soft);">📝</div><div><div class="stat-val">${state.quizzes.length}</div><div class="stat-lbl">Total Soal</div></div></div>
+          <div class="stat-card"><div class="stat-icon" style="background:var(--purple-soft);">🔑</div><div><div class="stat-val">${state.allowedIds.length}</div><div class="stat-lbl">Whitelist NISP/NISN</div></div></div>
+          <div class="stat-card"><div class="stat-icon" style="background:var(--amber-soft);">📝</div><div><div class="stat-val">${state.materials.length + state.quizzes.length}</div><div class="stat-lbl">Materi &amp; Soal</div></div></div>
         </div>
         <div class="card">
           <h4 class="card-title" style="margin-bottom:8px;">Kontrol Cepat Developer</h4>
-          <div class="btn-row">
-            <button type="button" class="btn btn-sm btn-warning" id="dev-enforce">⏱ Jalankan Cek Deadline</button>
-            <button type="button" class="btn btn-sm btn-danger" id="dev-reset">🔄 Reset Data Demo</button>
+          <div class="btn-row" style="margin-bottom:8px;">
+            <button type="button" class="btn btn-sm btn-primary" id="dev-kop">🏫 Atur Kop Sekolah</button>
+            <button type="button" class="btn btn-sm btn-warning" id="dev-enforce">⏱ Cek Deadline</button>
           </div>
+          ${state.dbMode === "local" ? `<button type="button" class="btn btn-sm btn-danger btn-block" id="dev-reset">🔄 Reset Data Demo Lokal</button>` : ""}
         </div>
       `;
+      document.getElementById("dev-kop").onclick = openSchoolHeaderModal;
       document.getElementById("dev-enforce").onclick = async () => {
-        const cnt = await DB.enforceQuizDeadlines();
+        const cnt = await DB.enforceQuizDeadlines(state.quizzes, state.users, state.quizSubmissions);
         showToast(`Pengecekan selesai. ${cnt} peringatan keterlambatan diterbitkan.`, "success");
       };
-      document.getElementById("dev-reset").onclick = () => {
-        showConfirmModal("Reset seluruh database lokal ke data demo awal?", () => {
-          DB.resetDemoData();
-          showToast("Database demo berhasil direset!", "success");
-        }, "Reset Data Demo");
+      const rstBtn = document.getElementById("dev-reset");
+      if (rstBtn) {
+        rstBtn.onclick = () => {
+          showConfirmModal("Reset seluruh database lokal ke data demo awal?", () => {
+            DB.resetDemoData();
+            showToast("Database demo berhasil direset!", "success");
+          }, "Reset Data Demo");
+        };
+      }
+    } else if (state.devTab === "whitelist") {
+      const filteredAllowed = state.allowedIds
+        .filter((a) => state.whitelistFilter === "all" || a.role === state.whitelistFilter)
+        .sort((a, b) => (a.role + a.code).localeCompare(b.role + b.code));
+
+      container.innerHTML = `
+        <div class="card">
+          <h4 class="card-title" style="margin-bottom:4px;">🔑 Whitelist NISP &amp; NISN Resmi</h4>
+          <p style="font-size:12px;color:var(--text-muted);margin:0 0 10px;">
+            Hanya NISP/NISN di daftar ini yang diizinkan mendaftar &amp; login. Selain itu otomatis ditolak.
+          </p>
+          <div class="btn-row">
+            <button type="button" class="btn btn-sm btn-primary" id="btn-add-allowed">➕ Tambah NISP / NISN</button>
+            <button type="button" class="btn btn-sm btn-soft" id="btn-import-existing">📥 Impor Akun Ada</button>
+          </div>
+        </div>
+
+        <div class="subtabs">
+          <button type="button" class="subtab-btn ${state.whitelistFilter === "all" ? "active" : ""}" data-wlf="all">Semua (${state.allowedIds.length})</button>
+          <button type="button" class="subtab-btn ${state.whitelistFilter === "guru" ? "active" : ""}" data-wlf="guru">Guru (NISP)</button>
+          <button type="button" class="subtab-btn ${state.whitelistFilter === "siswa" ? "active" : ""}" data-wlf="siswa">Siswa (NISN)</button>
+        </div>
+
+        <div class="card">
+          ${filteredAllowed.length === 0 ? `<div class="empty-state"><div class="es-ico">🔑</div><div>Belum ada NISP/NISN terdaftar. Klik "Tambah NISP / NISN" atau "Impor Akun Ada".</div></div>` :
+            filteredAllowed.map((a) => `
+              <div class="track-row">
+                <div>
+                  <div class="track-name">
+                    ${a.role === "guru" ? "👨‍🏫 NISP:" : "🎒 NISN:"} <b>${esc(a.code)}</b>
+                    <span class="pill ${a.role === "guru" ? "pill-blue" : "pill-green"}">${a.role === "guru" ? "Guru" : "Siswa"}</span>
+                  </div>
+                  <div class="track-sub">${esc(a.note || "Tanpa catatan")}</div>
+                </div>
+                <div style="display:flex;gap:5px;">
+                  <button type="button" class="btn btn-xs btn-outline" data-edit-aid="${a.id}">✏️</button>
+                  <button type="button" class="btn btn-xs btn-danger" data-del-aid="${a.id}">🗑️</button>
+                </div>
+              </div>
+            `).join("")}
+        </div>
+      `;
+
+      document.getElementById("btn-add-allowed").onclick = () => openAllowedIdModal(null);
+      document.getElementById("btn-import-existing").onclick = async () => {
+        let added = 0;
+        for (const u of state.users) {
+          const code = u.role === "guru" ? u.nisp : u.nisn;
+          if (!code) continue;
+          const exists = state.allowedIds.some((a) => a.id === `${u.role}_${code}`);
+          if (!exists) {
+            await DB.saveAllowedId({ role: u.role, code, note: u.namaLengkap || "" });
+            added++;
+          }
+        }
+        showToast(added ? `${added} NISP/NISN dari akun lama berhasil diimpor!` : "Semua akun sudah ada di whitelist.", "success");
       };
+      container.querySelectorAll("[data-wlf]").forEach((b) => {
+        b.onclick = () => { state.whitelistFilter = b.dataset.wlf; renderDeveloperShell(); };
+      });
+      container.querySelectorAll("[data-edit-aid]").forEach((b) => {
+        b.onclick = () => {
+          const found = state.allowedIds.find((x) => x.id === b.dataset.editAid);
+          if (found) openAllowedIdModal(found);
+        };
+      });
+      container.querySelectorAll("[data-del-aid]").forEach((b) => {
+        b.onclick = () => {
+          showConfirmModal("Hapus nomor ini dari daftar resmi? Pengguna tidak akan bisa login/daftar lagi.", async () => {
+            await DB.deleteDoc("allowed_ids", b.dataset.delAid);
+            showToast("Dihapus dari whitelist.");
+          }, "Hapus Whitelist");
+        };
+      });
     } else if (state.devTab === "users") {
       container.innerHTML = `
         <div class="card">
           <input type="text" class="form-control" id="dev-search-user" value="${esc(state.devSearch)}" placeholder="Cari nama, NISP, NISN, atau kelas..." />
+          <div class="subtabs" style="margin-top:8px;margin-bottom:0;">
+            <button type="button" class="subtab-btn ${state.devRoleFilter === "all" ? "active" : ""}" data-drf="all">Semua (${state.users.length})</button>
+            <button type="button" class="subtab-btn ${state.devRoleFilter === "guru" ? "active" : ""}" data-drf="guru">Guru (${gurus.length})</button>
+            <button type="button" class="subtab-btn ${state.devRoleFilter === "siswa" ? "active" : ""}" data-drf="siswa">Siswa (${siswas.length})</button>
+          </div>
         </div>
         <div class="card" id="dev-users-list-card"></div>
       `;
@@ -2494,6 +3337,7 @@
         const listCard = document.getElementById("dev-users-list-card");
         if (!listCard) return;
         const filtered = state.users.filter((u) => {
+          if (state.devRoleFilter !== "all" && u.role !== state.devRoleFilter) return false;
           if (!state.devSearch) return true;
           const q = state.devSearch.toLowerCase();
           return (u.namaLengkap || "").toLowerCase().includes(q)
@@ -2502,61 +3346,76 @@
             || (u.kelas || u.waliKelas || "").toLowerCase().includes(q);
         });
         listCard.innerHTML = `
-          <h4 class="card-title" style="margin-bottom:8px;">Semua Akun Terdaftar (${filtered.length})</h4>
+          <h4 class="card-title" style="margin-bottom:4px;">Biodata Guru &amp; Siswa (${filtered.length})</h4>
+          <div style="font-size:11.5px;color:var(--text-muted);margin-bottom:8px;">Klik ringkasan akun untuk melihat detail lengkap, edit biodata &amp; password.</div>
           ${filtered.map((u) => `
-            <div class="track-row">
-              <div>
+            <div class="track-row" style="cursor:pointer;" data-open-user="${u.id}">
+              <div style="flex:1;">
                 <div class="track-name">
                   ${u.role === "guru" ? "👨‍🏫" : "🎒"} ${esc(u.namaLengkap)}
-                  <span class="pill ${u.role === "guru" ? "pill-blue" : "pill-green"}">${u.role === "guru" ? "Wali " + esc(u.waliKelas) : "Kelas " + esc(u.kelas)}</span>
+                  <span class="pill ${u.role === "guru" ? "pill-blue" : "pill-green"}">${u.role === "guru" ? "Wali " + esc(u.waliKelas || "-") : "Kelas " + esc(u.kelas || "-")}</span>
                 </div>
-                <div class="track-sub">${u.role === "guru" ? "NISP: " + esc(u.nisp) : "NISN: " + esc(u.nisn)} · HP: ${esc(u.noHp)} · Pass: <code>${esc(u.password)}</code></div>
+                <div class="track-sub">${u.role === "guru" ? "NISP: " + esc(u.nisp) : "NISN: " + esc(u.nisn)} · HP: ${esc(u.noHp || "-")}</div>
               </div>
-              <button type="button" class="btn btn-xs btn-danger" data-del-user="${u.id}">Hapus</button>
+              <span style="font-size:12px;color:var(--primary);font-weight:700;">Detail ›</span>
             </div>
           `).join("") || `<div class="empty-state">Tidak ada akun yang cocok.</div>`}
         `;
-        listCard.querySelectorAll("[data-del-user]").forEach((btn) => {
-          btn.onclick = () => {
-            showConfirmModal("Hapus akun ini secara permanen?", async () => {
-              await DB.deleteDoc("users", btn.dataset.delUser);
-              showToast("Akun dihapus.");
-            }, "Hapus Akun");
+        listCard.querySelectorAll("[data-open-user]").forEach((row) => {
+          row.onclick = () => {
+            const found = state.users.find((x) => x.id === row.dataset.openUser);
+            if (found) openDevUserDetailModal(found);
           };
         });
       };
       renderDevUsersList();
+      container.querySelectorAll("[data-drf]").forEach((b) => {
+        b.onclick = () => { state.devRoleFilter = b.dataset.drf; renderDeveloperShell(); };
+      });
       document.getElementById("dev-search-user").oninput = (ev) => {
         state.devSearch = ev.target.value;
         renderDevUsersList();
       };
-    } else if (state.devTab === "content") {
+    } else if (state.devTab === "version") {
+      const cfg = state.appVersionConfig || {
+        latestVersion: APP_INFO.version,
+        downloadUrl: "https://github.com/hendroatmokoid-cmd/kelaskita-apk/releases/latest/download/KelasKita.apk",
+        releaseNotes: "",
+        forceUpdate: false
+      };
       container.innerHTML = `
         <div class="card">
-          <h4 class="card-title" style="margin-bottom:8px;">Seluruh Materi (${state.materials.length})</h4>
-          ${state.materials.map((m) => `
-            <div class="track-row">
-              <div>
-                <div class="track-name">${esc(m.title)}</div>
-                <div class="track-sub">${esc(m.subjectName)} · Kelas ${esc(m.targetClass)} · ${esc(m.teacherName)}</div>
-              </div>
-              <span class="pill ${m.status === "sent" ? "pill-green" : "pill-amber"}">${esc(m.status)}</span>
+          <h4 class="card-title" style="margin-bottom:6px;">🚀 Pengaturan Versi &amp; Update Aplikasi</h4>
+          <p style="font-size:12px;color:var(--text-muted);margin-top:0;">
+            Versi APK terpasang saat ini: <b>v${esc(APP_INFO.version)}</b>. Jika Anda menaikkan nomor versi di bawah (misal ke <b>1.3.0</b>), seluruh HP Guru &amp; Siswa otomatis memunculkan notif <b>"Update tersedia!, silahkan perbarui aplikasi anda."</b> beserta tombol unduh &amp; pasang otomatis.
+          </p>
+          <form id="dev-version-form">
+            <div class="form-group">
+              <label class="form-label">Versi Aplikasi Terbaru *</label>
+              <input type="text" class="form-control" id="dv-ver" value="${esc(cfg.latestVersion || APP_INFO.version)}" placeholder="Contoh: 1.3.0" required />
             </div>
-          `).join("") || "<div class='empty-state'>Kosong</div>"}
-        </div>
-        <div class="card">
-          <h4 class="card-title" style="margin-bottom:8px;">Seluruh Paket Soal (${state.quizzes.length})</h4>
-          ${state.quizzes.map((q) => `
-            <div class="track-row">
-              <div>
-                <div class="track-name">${esc(q.title)}</div>
-                <div class="track-sub">${esc(q.subjectName)} · Kelas ${esc(q.targetClass)} · Deadline: ${formatDateTime(q.deadlineAt)}</div>
-              </div>
-              <span class="pill pill-purple">${(q.questions || []).length} soal</span>
+            <div class="form-group">
+              <label class="form-label">URL Unduh APK Terbaru *</label>
+              <input type="url" class="form-control" id="dv-url" value="${esc(cfg.downloadUrl || "")}" placeholder="https://github.com/.../KelasKita.apk" required />
             </div>
-          `).join("") || "<div class='empty-state'>Kosong</div>"}
+            <div class="form-group">
+              <label class="form-label">Catatan Pembaruan</label>
+              <textarea class="form-control" id="dv-notes" placeholder="Apa saja yang baru di versi ini?">${esc(cfg.releaseNotes || "")}</textarea>
+            </div>
+            <button type="submit" class="btn btn-primary btn-block">💾 Publikasikan Versi Baru</button>
+          </form>
         </div>
       `;
+      document.getElementById("dev-version-form").onsubmit = async (ev) => {
+        ev.preventDefault();
+        const saved = await DB.saveAppVersionConfig({
+          latestVersion: document.getElementById("dv-ver").value,
+          downloadUrl: document.getElementById("dv-url").value,
+          releaseNotes: document.getElementById("dv-notes").value
+        });
+        state.appVersionConfig = saved;
+        showToast(`Versi terbaru diset ke v${saved.latestVersion}!`, "success");
+      };
     } else if (state.devTab === "firestore") {
       const currentCfg = window.getKelasKitaFirebaseConfig ? window.getKelasKitaFirebaseConfig() : null;
       container.innerHTML = `
@@ -2652,6 +3511,10 @@ Firestore Collections:
   async function bootstrap() {
     state.dbMode = await DB.init(DEVICE_SLOT);
     state.classes = await DB.getAllClasses();
+    // Cek informasi versi terbaru sejak awal (termasuk di halaman login)
+    try {
+      state.appVersionConfig = await DB.getAppVersionConfig();
+    } catch (e) {}
 
     const isEmbedded = window.self !== window.top;
     if (state.dbMode === "cloud") {

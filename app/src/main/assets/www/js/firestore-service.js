@@ -21,6 +21,9 @@
   const STORAGE_PREFIX = "kelaskita_fs_v1_";
   const COLLECTIONS = [
     "users",
+    "allowed_ids",
+    "app_config",
+    "settings",
     "subjects",
     "materials",
     "quizzes",
@@ -411,6 +414,86 @@
       });
     }
 
+    // ================= VALIDASI WHITELIST NISP & NISN =================
+
+    async verifyAllowedId(role, code) {
+      const clean = sanitizeId(code);
+      if (!clean) {
+        throw new Error(role === "guru"
+          ? "NISP tidak terdaftar, silahkan hubungi developer."
+          : "NISN tidak terdaftar, silahkan hubungi developer.");
+      }
+      const docId = `${role}_${clean}`;
+      const entry = await this.getById("allowed_ids", docId);
+      if (!entry || entry.active === false) {
+        throw new Error(role === "guru"
+          ? "NISP tidak terdaftar, silahkan hubungi developer."
+          : "NISN tidak terdaftar, silahkan hubungi developer.");
+      }
+      return entry;
+    }
+
+    async saveAllowedId({ role, code, note = "", oldId = null }) {
+      const clean = sanitizeId(code);
+      if (!clean) throw new Error("Nomor NISP/NISN tidak boleh kosong.");
+      const newId = `${role}_${clean}`;
+      if (oldId && oldId !== newId) {
+        await this.deleteDoc("allowed_ids", oldId);
+      }
+      return this.setDoc("allowed_ids", newId, {
+        role,
+        code: clean,
+        note: (note || "").trim(),
+        active: true,
+        updatedAt: this.nowISO(),
+        createdAt: this.nowISO()
+      });
+    }
+
+    async getSchoolHeader() {
+      const doc = await this.getById("settings", "school_header");
+      return doc || {
+        id: "school_header",
+        namaSekolah: "SMP NEGERI 1 CONTOH",
+        alamatSekolah: "Jl. Pendidikan No. 1, Sukoharjo",
+        kelasInfo: "Tahun Pelajaran 2026/2027",
+        kepalaSekolah: "",
+        telepon: ""
+      };
+    }
+
+    async saveSchoolHeader(data) {
+      return this.setDoc("settings", "school_header", {
+        namaSekolah: (data.namaSekolah || "").trim(),
+        alamatSekolah: (data.alamatSekolah || "").trim(),
+        kelasInfo: (data.kelasInfo || "").trim(),
+        kepalaSekolah: (data.kepalaSekolah || "").trim(),
+        telepon: (data.telepon || "").trim(),
+        updatedAt: this.nowISO()
+      });
+    }
+
+    async getAppVersionConfig() {
+      const doc = await this.getById("app_config", "version");
+      return doc || {
+        id: "version",
+        latestVersion: "1.2.0",
+        downloadUrl: "https://github.com/hendroatmokoid-cmd/kelaskita-apk/releases/latest/download/KelasKita.apk",
+        releaseNotes: "Pembaruan fitur terbaru KelasKita.",
+        forceUpdate: false
+      };
+    }
+
+    async saveAppVersionConfig(data) {
+      return this.setDoc("app_config", "version", {
+        latestVersion: (data.latestVersion || "1.2.0").trim(),
+        downloadUrl: (data.downloadUrl || "").trim(),
+        releaseNotes: (data.releaseNotes || "").trim(),
+        forceUpdate: !!data.forceUpdate,
+        updatedAt: this.nowISO()
+      });
+    }
+
     // ================= AUTENTIKASI (FIREBASE AUTH + FALLBACK LOKAL, TANPA OTP) =================
 
     async registerGuru(form) {
@@ -421,6 +504,9 @@
       if (form.password.length < 6) {
         throw new Error("Password minimal 6 karakter.");
       }
+
+      // Wajib terdaftar di daftar Whitelist NISP Developer
+      await this.verifyAllowedId("guru", nisp);
 
       const docId = "guru_" + nisp;
       const authEmail = `guru.${nisp.toLowerCase()}@kelaskita.app`;
@@ -439,6 +525,7 @@
             alamat: (form.alamat || "").trim(),
             waliKelas: (form.waliKelas || "").trim().toUpperCase(),
             noHp: (form.noHp || "").trim(),
+            password: form.password,
             createdAt: this.nowISO()
           };
           await this.setDoc("users", docId, user);
@@ -476,6 +563,9 @@
         throw new Error("Password minimal 6 karakter.");
       }
 
+      // Wajib terdaftar di daftar Whitelist NISN Developer
+      await this.verifyAllowedId("siswa", nisn);
+
       const docId = "siswa_" + nisn;
       const authEmail = `siswa.${nisn.toLowerCase()}@kelaskita.app`;
 
@@ -493,6 +583,7 @@
             alamat: (form.alamat || "").trim(),
             kelas: form.kelas.trim().toUpperCase(),
             noHp: (form.noHp || "").trim(),
+            password: form.password,
             createdAt: this.nowISO()
           };
           await this.setDoc("users", docId, user);
@@ -523,6 +614,9 @@
 
     async loginGuru(nisp, password) {
       const cleanNisp = sanitizeId(nisp);
+      // Wajib terdaftar di daftar Whitelist NISP Developer
+      await this.verifyAllowedId("guru", cleanNisp);
+
       const docId = "guru_" + cleanNisp;
 
       if (this.mode === "cloud" && this.auth) {
@@ -549,6 +643,9 @@
 
     async loginSiswa(nisn, password) {
       const cleanNisn = sanitizeId(nisn);
+      // Wajib terdaftar di daftar Whitelist NISN Developer
+      await this.verifyAllowedId("siswa", cleanNisn);
+
       const docId = "siswa_" + cleanNisn;
 
       if (this.mode === "cloud" && this.auth) {
@@ -702,13 +799,17 @@
       });
     }
 
-    async submitQuizAnswers(quiz, student, answers) {
+    async submitQuizAnswers(quiz, student, answers, extraMeta = {}) {
       const subId = `qsub_${quiz.id}_${student.id}`;
       const existing = await this.getById("quiz_submissions", subId);
       const nowMs = this.nowMs();
       const nowIso = new Date(nowMs).toISOString();
       const deadlineMs = new Date(quiz.deadlineAt).getTime();
       const isLate = nowMs > deadlineMs;
+      const disqualified = !!extraMeta.disqualified;
+      const violationLogs = Array.isArray(extraMeta.violationLogs) ? extraMeta.violationLogs : [];
+      const prevDisqCount = (existing && existing.disqualifyCount) || 0;
+      const retryCount = (existing && existing.retryCount) || 0;
 
       const questions = Array.isArray(quiz.questions) ? quiz.questions : [];
       let totalPoints = 0;
@@ -740,7 +841,12 @@
       let warningIssued = false;
       let warningMessage = "";
 
-      if (isLate) {
+      if (disqualified) {
+        score = 0;
+        status = "disqualified";
+        warningIssued = true;
+        warningMessage = extraMeta.disqualifyReason || "DISKUALIFIKASI: Terdeteksi meninggalkan aplikasi/membuka aplikasi lain saat mengerjakan soal. Nilai otomatis: 0.";
+      } else if (isLate) {
         score = Math.min(score, quiz.latePenaltyScore !== undefined ? Number(quiz.latePenaltyScore) : 0);
         status = "late_missed";
         warningIssued = true;
@@ -764,22 +870,71 @@
         hasEssayPending,
         status,
         warningIssued,
-        warningMessage
+        warningMessage,
+        violationLogs,
+        disqualifyCount: disqualified ? prevDisqCount + 1 : prevDisqCount,
+        retryCount: extraMeta.isRetry ? retryCount + 1 : retryCount
       };
 
       await this.setDoc("quiz_submissions", subId, payload);
 
-      await this.sendClassNotification({
-        targetClass: null,
-        targetUserId: quiz.teacherId,
-        type: "submission",
-        title: `Soal Dikerjakan: ${student.namaLengkap}`,
-        body: `${student.namaLengkap} (${student.kelas}) menyelesaikan "${quiz.title}" dengan nilai ${score}.`,
-        refId: quiz.id,
-        senderName: student.namaLengkap
-      });
+      if (disqualified) {
+        await this.sendClassNotification({
+          targetClass: null,
+          targetUserId: student.id,
+          type: "warning",
+          title: `🚨 DISKUALIFIKASI: ${quiz.title}`,
+          body: warningMessage,
+          refId: quiz.id,
+          senderName: "Sistem Pengawas KelasKita"
+        });
+        await this.sendClassNotification({
+          targetClass: null,
+          targetUserId: quiz.teacherId,
+          type: "warning",
+          title: `🚨 Pelanggaran Ujian: ${student.namaLengkap}`,
+          body: `${student.namaLengkap} (${student.kelas}) didiskualifikasi pada "${quiz.title}" (${violationLogs.length}x keluar aplikasi). Nilai: 0.`,
+          refId: quiz.id,
+          senderName: "Sistem Pengawas KelasKita"
+        });
+      } else {
+        await this.sendClassNotification({
+          targetClass: null,
+          targetUserId: quiz.teacherId,
+          type: "submission",
+          title: `Soal Dikerjakan: ${student.namaLengkap}`,
+          body: `${student.namaLengkap} (${student.kelas}) menyelesaikan "${quiz.title}" dengan nilai ${score}.${violationLogs.length ? " (Log keluar layar: " + violationLogs.length + "x)" : ""}`,
+          refId: quiz.id,
+          senderName: student.namaLengkap
+        });
+      }
 
       return payload;
+    }
+
+    async resetSubmissionForRetry(quiz, student) {
+      const subId = `qsub_${quiz.id}_${student.id}`;
+      const existing = await this.getById("quiz_submissions", subId);
+      return this.setDoc("quiz_submissions", subId, {
+        quizId: quiz.id,
+        quizTitle: quiz.title,
+        subjectName: quiz.subjectName,
+        targetClass: quiz.targetClass,
+        studentId: student.id,
+        studentNisn: student.nisn,
+        studentName: student.namaLengkap,
+        studentClass: student.kelas,
+        openedAt: this.nowISO(),
+        submittedAt: null,
+        answers: {},
+        score: null,
+        status: "in_progress",
+        warningIssued: false,
+        warningMessage: "",
+        disqualifyCount: (existing && existing.disqualifyCount) || 1,
+        retryCount: ((existing && existing.retryCount) || 0) + 1,
+        previousViolationLogs: (existing && existing.violationLogs) || []
+      });
     }
 
     async enforceQuizDeadlines(cachedQuizzes = null, cachedUsers = null, cachedSubmissions = null) {
@@ -1069,7 +1224,40 @@
         }
       ];
 
+      const seedAllowed = seedUsers.map((u) => ({
+        id: u.id,
+        role: u.role,
+        code: u.role === "guru" ? u.nisp : u.nisn,
+        note: u.namaLengkap,
+        active: true,
+        createdAt: twoHoursAgo
+      }));
+
+      const seedSettings = [
+        {
+          id: "school_header",
+          namaSekolah: "SMP NEGERI 1 SUKOHARJO",
+          alamatSekolah: "Kemasan RT 02 RW 03, Kode Pos 57555, Kab. Sukoharjo",
+          kelasInfo: "Tahun Pelajaran 2026/2027",
+          kepalaSekolah: "Budi Santoso, S.Pd.",
+          telepon: "081234567890"
+        }
+      ];
+
+      const seedAppConfig = [
+        {
+          id: "version",
+          latestVersion: "1.2.0",
+          downloadUrl: "https://github.com/hendroatmokoid-cmd/kelaskita-apk/releases/latest/download/KelasKita.apk",
+          releaseNotes: "Versi terbaru KelasKita dengan mode game soal, anti-curang, prestasi PDF & manajemen whitelist.",
+          forceUpdate: false
+        }
+      ];
+
       localStorage.setItem(STORAGE_PREFIX + "users", JSON.stringify(seedUsers));
+      localStorage.setItem(STORAGE_PREFIX + "allowed_ids", JSON.stringify(seedAllowed));
+      localStorage.setItem(STORAGE_PREFIX + "settings", JSON.stringify(seedSettings));
+      localStorage.setItem(STORAGE_PREFIX + "app_config", JSON.stringify(seedAppConfig));
       localStorage.setItem(STORAGE_PREFIX + "subjects", JSON.stringify(DEFAULT_SUBJECTS));
       localStorage.setItem(STORAGE_PREFIX + "materials", JSON.stringify(seedMaterials));
       localStorage.setItem(STORAGE_PREFIX + "quizzes", JSON.stringify(seedQuizzes));
