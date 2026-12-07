@@ -16,6 +16,71 @@
   const TEXT_COLORS = ["#111827", "#DC2626", "#2563EB", "#059669", "#D97706", "#7C3AED", "#DB2777", "#475569"];
   const HIGHLIGHT_COLORS = ["transparent", "#FEF08A", "#BBF7D0", "#BFDBFE", "#FBCFE8", "#FED7AA", "#E9D5FF"];
 
+  function buildVideoEmbedHtml(rawUrl, caption) {
+    const url = (rawUrl || "").trim();
+    if (!url) return "";
+    const safeCap = (caption || "Video Pembelajaran")
+      .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const safeUrl = url.replace(/"/g, "&quot;");
+
+    // 1. YouTube (watch?v=, youtu.be/, shorts/, embed/)
+    const ytMatch = url.match(/(?:youtube\.com\/(?:watch\?v=|embed\/|shorts\/)|youtu\.be\/)([a-zA-Z0-9_-]{11})/);
+    if (ytMatch) {
+      const vid = ytMatch[1];
+      return `
+        <div class="doc-video-wrap" contenteditable="false">
+          <div class="doc-video-ratio">
+            <iframe src="https://www.youtube.com/embed/${vid}?rel=0" title="${safeCap}" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen" allowfullscreen></iframe>
+          </div>
+          <div class="doc-video-bar">
+            <span>🎬 <b>${safeCap}</b></span>
+            <a href="${safeUrl}" target="_blank" rel="noopener">Buka Video ↗</a>
+          </div>
+        </div><p><br></p>`;
+    }
+
+    // 2. Google Drive Video
+    const gdMatch = url.match(/drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]+)/);
+    if (gdMatch) {
+      const fid = gdMatch[1];
+      return `
+        <div class="doc-video-wrap" contenteditable="false">
+          <div class="doc-video-ratio">
+            <iframe src="https://drive.google.com/file/d/${fid}/preview" title="${safeCap}" allow="autoplay; fullscreen" allowfullscreen></iframe>
+          </div>
+          <div class="doc-video-bar">
+            <span>🎬 <b>${safeCap}</b></span>
+            <a href="${safeUrl}" target="_blank" rel="noopener">Buka Video ↗</a>
+          </div>
+        </div><p><br></p>`;
+    }
+
+    // 3. Direct MP4 / WebM / OGG Video
+    if (/\.(mp4|webm|ogg|m4v)(\?.*)?$/i.test(url)) {
+      return `
+        <div class="doc-video-wrap" contenteditable="false">
+          <div class="doc-video-ratio">
+            <video controls playsinline preload="metadata" src="${safeUrl}"></video>
+          </div>
+          <div class="doc-video-bar">
+            <span>🎬 <b>${safeCap}</b></span>
+            <a href="${safeUrl}" target="_blank" rel="noopener">Tautan ↗</a>
+          </div>
+        </div><p><br></p>`;
+    }
+
+    // 4. URL video umum lainnya -> tampilkan kartu pemutar & tautan langsung
+    return `
+      <div class="doc-video-wrap" contenteditable="false">
+        <div class="doc-video-bar" style="padding:12px;">
+          <span>🎬 <b>${safeCap}</b></span>
+          <a href="${safeUrl}" target="_blank" rel="noopener">▶ Putar Video ↗</a>
+        </div>
+      </div><p><br></p>`;
+  }
+
+  global.KelasKitaBuildVideoHtml = buildVideoEmbedHtml;
+
   class WordEditor {
     constructor(containerEl, options = {}) {
       this.container = typeof containerEl === "string" ? document.querySelector(containerEl) : containerEl;
@@ -106,6 +171,7 @@
             <div class="we-group">
               <button type="button" class="we-btn" data-action="toggle-math" title="Simbol Matematika">∑π</button>
               <button type="button" class="we-btn" data-action="pick-image" title="Sisipkan Gambar">🖼️</button>
+              <button type="button" class="we-btn" data-action="toggle-video" title="Sisipkan Video (URL)">🎬</button>
               <button type="button" class="we-btn" data-action="toggle-table" title="Sisipkan Tabel">⊞</button>
             </div>` : ""}
           </div>
@@ -116,15 +182,16 @@
             <div class="we-group">
               <button type="button" class="we-btn we-btn-label" data-action="toggle-table">⊞ Tabel</button>
               <button type="button" class="we-btn we-btn-label" data-action="pick-image">🖼️ Gambar</button>
-              <button type="button" class="we-btn we-btn-label" data-action="toggle-math">∑ Rumus & Simbol</button>
-              <button type="button" class="we-btn we-btn-label" data-action="insert-fraction">a/b Pecahan</button>
+              <button type="button" class="we-btn we-btn-label" data-action="toggle-video">🎬 Video (URL)</button>
+              <button type="button" class="we-btn we-btn-label" data-action="toggle-math">∑ Rumus &amp; Simbol</button>
+              <button type="button" class="we-btn we-btn-label" data-action="toggle-fraction">a/b Pecahan</button>
             </div>
             <div class="we-group">
               <button type="button" class="we-btn we-btn-label" data-action="callout-formula">📌 Kotak Rumus</button>
               <button type="button" class="we-btn we-btn-label" data-action="callout-note">💡 Penting</button>
               <button type="button" class="we-btn we-btn-label" data-action="callout-example">✏️ Contoh</button>
               <button type="button" class="we-btn we-btn-label" data-action="insert-hr">― Garis</button>
-              <button type="button" class="we-btn we-btn-label" data-action="insert-link">🔗 Tautan</button>
+              <button type="button" class="we-btn we-btn-label" data-action="toggle-link">🔗 Tautan</button>
             </div>
           </div>
 
@@ -181,6 +248,37 @@
               <label>Baris <input type="number" class="we-tbl-rows" value="3" min="1" max="15"></label>
               <label>Kolom <input type="number" class="we-tbl-cols" value="3" min="1" max="8"></label>
               <button type="button" class="btn btn-primary btn-xs" data-action="confirm-table">Sisipkan</button>
+            </div>
+          </div>
+
+          <div class="we-popover hidden" data-pop="video">
+            <div class="we-pop-title">🎬 Sisipkan Video Pembelajaran (Tempel URL YouTube / Google Drive / MP4)</div>
+            <div style="display:flex;flex-direction:column;gap:6px;">
+              <input type="url" class="form-control we-video-url" placeholder="https://www.youtube.com/watch?v=... atau https://youtu.be/..." style="padding:7px 9px;font-size:12px;" />
+              <div style="display:flex;gap:6px;">
+                <input type="text" class="form-control we-video-title" placeholder="Judul / keterangan video (opsional)" style="padding:7px 9px;font-size:12px;flex:1;" />
+                <button type="button" class="btn btn-primary btn-xs" data-action="confirm-video">Sisipkan Video</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="we-popover hidden" data-pop="fraction">
+            <div class="we-pop-title">Sisipkan Pecahan (a / b)</div>
+            <div class="we-table-form">
+              <label>Pembilang <input type="text" class="we-frac-num" value="a" style="width:62px;"></label>
+              <label>Penyebut <input type="text" class="we-frac-den" value="b" style="width:62px;"></label>
+              <button type="button" class="btn btn-primary btn-xs" data-action="confirm-fraction">Sisipkan</button>
+            </div>
+          </div>
+
+          <div class="we-popover hidden" data-pop="link">
+            <div class="we-pop-title">Sisipkan Tautan (URL)</div>
+            <div style="display:flex;flex-direction:column;gap:6px;">
+              <input type="url" class="form-control we-link-url" placeholder="https://..." style="padding:7px 9px;font-size:12px;" />
+              <div style="display:flex;gap:6px;">
+                <input type="text" class="form-control we-link-text" placeholder="Teks tautan (opsional)" style="padding:7px 9px;font-size:12px;flex:1;" />
+                <button type="button" class="btn btn-primary btn-xs" data-action="confirm-link">Sisipkan</button>
+              </div>
             </div>
           </div>
 
@@ -291,7 +389,8 @@
       // Custom actions
       this.root.querySelectorAll("[data-action]").forEach((btn) => {
         btn.addEventListener("mousedown", (e) => {
-          if (btn.dataset.action !== "confirm-table") e.preventDefault();
+          const skipPrevent = ["confirm-table", "confirm-video", "confirm-fraction", "confirm-link"];
+          if (!skipPrevent.includes(btn.dataset.action)) e.preventDefault();
         });
         btn.addEventListener("click", () => {
           const act = btn.dataset.action;
@@ -304,6 +403,9 @@
           else if (act === "toggle-highlight") this._togglePopover("highlight");
           else if (act === "toggle-math") this._togglePopover("math");
           else if (act === "toggle-table") this._togglePopover("table");
+          else if (act === "toggle-video") { this._saveSelection(); this._togglePopover("video"); }
+          else if (act === "toggle-fraction") { this._saveSelection(); this._togglePopover("fraction"); }
+          else if (act === "toggle-link") { this._saveSelection(); this._togglePopover("link"); }
           else if (act === "pick-image") {
             this._saveSelection();
             this.fileInput.click();
@@ -321,12 +423,31 @@
             html += `</tbody></table><p><br></p>`;
             this._insertHtml(html);
             this._hidePopovers();
-          } else if (act === "insert-fraction") {
-            const num = prompt("Pembilang (atas):", "a");
-            if (num === null) return;
-            const den = prompt("Penyebut (bawah):", "b");
-            if (den === null) return;
+          } else if (act === "confirm-video") {
+            const urlInp = this.root.querySelector(".we-video-url");
+            const titleInp = this.root.querySelector(".we-video-title");
+            const url = (urlInp && urlInp.value || "").trim();
+            if (!url) return;
+            const title = (titleInp && titleInp.value || "").trim() || "Video Pembelajaran";
+            this._insertHtml(buildVideoEmbedHtml(url, title));
+            if (urlInp) urlInp.value = "";
+            if (titleInp) titleInp.value = "";
+            this._hidePopovers();
+          } else if (act === "confirm-fraction") {
+            const num = (this.root.querySelector(".we-frac-num").value || "a").trim();
+            const den = (this.root.querySelector(".we-frac-den").value || "b").trim();
             this._insertHtml(`<span class="math-frac"><span class="mf-top">${num}</span><span class="mf-bot">${den}</span></span>&nbsp;`);
+            this._hidePopovers();
+          } else if (act === "confirm-link") {
+            const urlInp = this.root.querySelector(".we-link-url");
+            const txtInp = this.root.querySelector(".we-link-text");
+            const url = (urlInp && urlInp.value || "").trim();
+            if (!url) return;
+            const label = (txtInp && txtInp.value || "").trim() || url;
+            this._insertHtml(`<a href="${url}" target="_blank" rel="noopener">${label}</a> `);
+            if (urlInp) urlInp.value = "";
+            if (txtInp) txtInp.value = "";
+            this._hidePopovers();
           } else if (act === "callout-formula") {
             this._insertHtml(`<div class="doc-callout callout-formula"><strong>📌 Rumus Penting:</strong><br/>Tulis rumus di sini...</div><p><br></p>`);
           } else if (act === "callout-note") {
@@ -335,12 +456,6 @@
             this._insertHtml(`<div class="doc-callout callout-example"><strong>✏️ Contoh Soal & Pembahasan:</strong><br/>Soal: ...<br/>Jawaban: ...</div><p><br></p>`);
           } else if (act === "insert-hr") {
             this._insertHtml(`<hr class="doc-hr"/><p><br></p>`);
-          } else if (act === "insert-link") {
-            const url = prompt("Masukkan URL (misal: https://youtube.com/...):", "https://");
-            if (url && url !== "https://") {
-              const label = prompt("Teks tautan:", url) || url;
-              this._insertHtml(`<a href="${url}" target="_blank" rel="noopener">${label}</a> `);
-            }
           } else if (act.startsWith("spacing-")) {
             this.pageEl.style.lineHeight = act.replace("spacing-", "");
           } else if (act.startsWith("paper-")) {

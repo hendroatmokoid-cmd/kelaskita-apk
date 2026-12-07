@@ -2,17 +2,16 @@ package com.kelaskita.app;
 
 import android.Manifest;
 import android.annotation.SuppressLint;
-import android.app.NotificationChannel;
-import android.app.NotificationManager;
-import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
-import android.media.RingtoneManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.webkit.JavascriptInterface;
+import android.webkit.JsPromptResult;
+import android.webkit.JsResult;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
@@ -20,25 +19,34 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.EditText;
 
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.NonNull;
+import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.app.ActivityCompat;
-import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
 import androidx.core.content.ContextCompat;
 import androidx.webkit.WebViewAssetLoader;
 
+import org.json.JSONObject;
+
+import java.util.HashSet;
+import java.util.Set;
+
 public class MainActivity extends AppCompatActivity {
 
-    private static final String CHANNEL_GENERAL = "kelaskita_general";
-    private static final String CHANNEL_WARNING = "kelaskita_warning";
+    public static volatile boolean isAppInForeground = false;
     private static final int REQ_NOTIF_PERMISSION = 1001;
 
     private WebView webView;
     private ValueCallback<Uri[]> filePathCallback;
+    private boolean pageReady = false;
+    private String pendingNotifId = null;
+    private String pendingNotifType = null;
+    private String pendingNotifRefId = null;
 
     private final ActivityResultLauncher<Intent> fileChooserLauncher =
             registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
@@ -59,8 +67,9 @@ public class MainActivity extends AppCompatActivity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
-        createNotificationChannels();
+        NotificationService.createChannels(this);
         requestNotificationPermissionIfNeeded();
+        extractNotificationIntent(getIntent());
 
         webView = new WebView(this);
         setContentView(webView);
@@ -70,8 +79,6 @@ public class MainActivity extends AppCompatActivity {
         settings.setDomStorageEnabled(true);
         settings.setDatabaseEnabled(true);
         settings.setAllowFileAccess(true);
-        settings.setAllowFileAccessFromFileURLs(true);
-        settings.setAllowUniversalAccessFromFileURLs(true);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
         settings.setMediaPlaybackRequiresUserGesture(false);
 
@@ -85,8 +92,79 @@ public class MainActivity extends AppCompatActivity {
             public WebResourceResponse shouldInterceptRequest(WebView view, @NonNull WebResourceRequest request) {
                 return assetLoader.shouldInterceptRequest(request.getUrl());
             }
+
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, @NonNull WebResourceRequest request) {
+                Uri uri = request.getUrl();
+                String host = uri.getHost() != null ? uri.getHost().toLowerCase() : "";
+                // Izinkan aset internal & embed video YouTube/Google Drive di dalam WebView
+                if ("appassets.androidplatform.net".equals(host)
+                        || host.contains("youtube.com")
+                        || host.contains("youtube-nocookie.com")
+                        || host.contains("youtu.be")
+                        || host.contains("drive.google.com")) {
+                    return false;
+                }
+                // Buka tautan eksternal (seperti Facebook About / link materi) di aplikasi/browser HP
+                try {
+                    Intent external = new Intent(Intent.ACTION_VIEW, uri);
+                    startActivity(external);
+                    return true;
+                } catch (Exception e) {
+                    return false;
+                }
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                super.onPageFinished(view, url);
+                pageReady = true;
+                dispatchPendingNotificationClick();
+            }
         });
+
+        // Ganti dialog bawaan browser ("Halaman pada https://appassets...") menjadi dialog bersih "KelasKita"
         webView.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onJsAlert(WebView view, String url, String message, JsResult result) {
+                new AlertDialog.Builder(MainActivity.this)
+                        .setTitle("KelasKita")
+                        .setMessage(message)
+                        .setPositiveButton("OK", (d, w) -> result.confirm())
+                        .setOnCancelListener(d -> result.cancel())
+                        .show();
+                return true;
+            }
+
+            @Override
+            public boolean onJsConfirm(WebView view, String url, String message, JsResult result) {
+                new AlertDialog.Builder(MainActivity.this)
+                        .setTitle("KelasKita")
+                        .setMessage(message)
+                        .setPositiveButton("Ya", (d, w) -> result.confirm())
+                        .setNegativeButton("Batal", (d, w) -> result.cancel())
+                        .setOnCancelListener(d -> result.cancel())
+                        .show();
+                return true;
+            }
+
+            @Override
+            public boolean onJsPrompt(WebView view, String url, String message, String defaultValue, JsPromptResult result) {
+                final EditText input = new EditText(MainActivity.this);
+                input.setText(defaultValue != null ? defaultValue : "");
+                int pad = (int) (18 * getResources().getDisplayMetrics().density);
+                input.setPadding(pad, pad / 2, pad, pad / 2);
+                new AlertDialog.Builder(MainActivity.this)
+                        .setTitle("KelasKita")
+                        .setMessage(message)
+                        .setView(input)
+                        .setPositiveButton("OK", (d, w) -> result.confirm(input.getText().toString()))
+                        .setNegativeButton("Batal", (d, w) -> result.cancel())
+                        .setOnCancelListener(d -> result.cancel())
+                        .show();
+                return true;
+            }
+
             @Override
             public boolean onShowFileChooser(WebView vw, ValueCallback<Uri[]> callback, FileChooserParams params) {
                 if (filePathCallback != null) {
@@ -101,8 +179,63 @@ public class MainActivity extends AppCompatActivity {
             }
         });
 
-        // Muat lewat origin HTTPS lokal agar Firebase Auth & Firestore berjalan penuh tanpa batasan file://
         webView.loadUrl("https://appassets.androidplatform.net/assets/www/index.html");
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        extractNotificationIntent(intent);
+        dispatchPendingNotificationClick();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        isAppInForeground = true;
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        isAppInForeground = false;
+    }
+
+    private void extractNotificationIntent(Intent intent) {
+        if (intent == null) return;
+        String nid = intent.getStringExtra("notif_id");
+        if (nid != null && !nid.isEmpty()) {
+            pendingNotifId = nid;
+            pendingNotifType = intent.getStringExtra("notif_type");
+            pendingNotifRefId = intent.getStringExtra("notif_ref_id");
+            markDismissedLocally(nid);
+            NotificationManagerCompat.from(this).cancel(NotificationService.notifIntId(nid));
+            intent.removeExtra("notif_id");
+        }
+    }
+
+    private void dispatchPendingNotificationClick() {
+        if (!pageReady || webView == null || pendingNotifId == null) return;
+        final String nid = JSONObject.quote(pendingNotifId);
+        final String ntype = JSONObject.quote(pendingNotifType != null ? pendingNotifType : "");
+        final String nref = JSONObject.quote(pendingNotifRefId != null ? pendingNotifRefId : "");
+        pendingNotifId = null;
+        pendingNotifType = null;
+        pendingNotifRefId = null;
+
+        webView.post(() -> webView.evaluateJavascript(
+                "if(window.onAndroidNotificationClick){window.onAndroidNotificationClick(" + nid + "," + ntype + "," + nref + ");}",
+                null
+        ));
+    }
+
+    private void markDismissedLocally(String notifId) {
+        if (notifId == null || notifId.isEmpty()) return;
+        SharedPreferences prefs = getSharedPreferences(NotificationService.PREFS_NAME, MODE_PRIVATE);
+        Set<String> dismissed = new HashSet<>(prefs.getStringSet("dismissed_notifs", new HashSet<>()));
+        dismissed.add(notifId);
+        prefs.edit().putStringSet("dismissed_notifs", dismissed).apply();
     }
 
     @Override
@@ -114,7 +247,8 @@ public class MainActivity extends AppCompatActivity {
                 return;
             }
         }
-        super.onBackPressed();
+        // Pindahkan ke latar belakang alih-alih mematikan proses agar notifikasi tetap responsif
+        moveTaskToBack(true);
     }
 
     private void requestNotificationPermissionIfNeeded() {
@@ -130,31 +264,6 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    private void createNotificationChannels() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            NotificationManager nm = getSystemService(NotificationManager.class);
-            if (nm == null) return;
-
-            NotificationChannel general = new NotificationChannel(
-                    CHANNEL_GENERAL,
-                    "Materi & Soal Baru",
-                    NotificationManager.IMPORTANCE_HIGH
-            );
-            general.setDescription("Notifikasi ketika guru mengirim materi pelajaran atau soal baru.");
-            general.enableVibration(true);
-            nm.createNotificationChannel(general);
-
-            NotificationChannel warning = new NotificationChannel(
-                    CHANNEL_WARNING,
-                    "Peringatan Batas Waktu Soal",
-                    NotificationManager.IMPORTANCE_HIGH
-            );
-            warning.setDescription("Peringatan penting saat siswa melewati batas waktu pengerjaan soal.");
-            warning.enableVibration(true);
-            nm.createNotificationChannel(warning);
-        }
-    }
-
     public class AndroidBridge {
         private final Context ctx;
 
@@ -163,37 +272,69 @@ public class MainActivity extends AppCompatActivity {
         }
 
         @JavascriptInterface
-        public void showNotification(String title, String body, String type, String refId) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                    ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS)
-                            != PackageManager.PERMISSION_GRANTED) {
-                return;
+        public void showNotification(String notifId, String title, String body, String type, String refId) {
+            SharedPreferences prefs = ctx.getSharedPreferences(NotificationService.PREFS_NAME, MODE_PRIVATE);
+            Set<String> dismissed = new HashSet<>(prefs.getStringSet("dismissed_notifs", new HashSet<>()));
+            Set<String> notified = new HashSet<>(prefs.getStringSet("notified_notifs", new HashSet<>()));
+            if (notifId != null && !notifId.isEmpty()) {
+                if (dismissed.contains(notifId) || notified.contains(notifId)) {
+                    return;
+                }
+                notified.add(notifId);
+                prefs.edit().putStringSet("notified_notifs", notified).apply();
             }
+            NotificationService.showSystemNotification(ctx, notifId, title, body, type, refId);
+        }
 
-            String channelId = "warning".equals(type) ? CHANNEL_WARNING : CHANNEL_GENERAL;
-            Intent intent = new Intent(ctx, MainActivity.class);
-            intent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-            PendingIntent pi = PendingIntent.getActivity(
-                    ctx,
-                    (int) (System.currentTimeMillis() & 0xffff),
-                    intent,
-                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
-            );
+        @JavascriptInterface
+        public void markNotificationDismissed(String notifId) {
+            if (notifId == null || notifId.isEmpty()) return;
+            markDismissedLocally(notifId);
+            NotificationManagerCompat.from(ctx).cancel(NotificationService.notifIntId(notifId));
+        }
 
-            Uri soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
+        @JavascriptInterface
+        public void saveBackgroundSession(
+                String userId,
+                String role,
+                String userClass,
+                String idToken,
+                String refreshToken,
+                String apiKey,
+                String projectId
+        ) {
+            SharedPreferences prefs = ctx.getSharedPreferences(NotificationService.PREFS_NAME, MODE_PRIVATE);
+            prefs.edit()
+                    .putString("userId", userId != null ? userId : "")
+                    .putString("role", role != null ? role : "")
+                    .putString("userClass", userClass != null ? userClass : "")
+                    .putString("idToken", idToken != null ? idToken : "")
+                    .putString("refreshToken", refreshToken != null ? refreshToken : "")
+                    .putLong("tokenExpiryMs", System.currentTimeMillis() + 3500_000L)
+                    .putString("apiKey", apiKey != null ? apiKey : "")
+                    .putString("projectId", projectId != null ? projectId : "")
+                    .apply();
 
-            NotificationCompat.Builder builder = new NotificationCompat.Builder(ctx, channelId)
-                    .setSmallIcon(R.drawable.ic_notif)
-                    .setContentTitle(title != null ? title : "KelasKita")
-                    .setContentText(body != null ? body : "")
-                    .setStyle(new NotificationCompat.BigTextStyle().bigText(body != null ? body : ""))
-                    .setPriority(NotificationCompat.PRIORITY_HIGH)
-                    .setSound(soundUri)
-                    .setAutoCancel(true)
-                    .setContentIntent(pi);
+            Intent svc = new Intent(ctx, NotificationService.class);
+            ContextCompat.startForegroundService(ctx, svc);
+        }
 
-            int notifId = (int) (System.currentTimeMillis() % Integer.MAX_VALUE);
-            NotificationManagerCompat.from(ctx).notify(notifId, builder.build());
+        @JavascriptInterface
+        public void clearBackgroundSession() {
+            SharedPreferences prefs = ctx.getSharedPreferences(NotificationService.PREFS_NAME, MODE_PRIVATE);
+            prefs.edit().clear().apply();
+            ctx.stopService(new Intent(ctx, NotificationService.class));
+            NotificationManagerCompat.from(ctx).cancelAll();
+        }
+
+        @JavascriptInterface
+        public void openExternalUrl(String urlStr) {
+            if (urlStr == null || urlStr.isEmpty()) return;
+            try {
+                Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(urlStr));
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                ctx.startActivity(i);
+            } catch (Exception ignored) {}
         }
     }
 }

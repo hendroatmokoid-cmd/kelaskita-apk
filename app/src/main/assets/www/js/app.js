@@ -142,14 +142,13 @@
     if (window.AndroidBridge && typeof window.AndroidBridge.showNotification === "function") {
       try {
         window.AndroidBridge.showNotification(
+          notif.id || "",
           notif.title || "KelasKita",
           notif.body || "",
           notif.type || "general",
           notif.refId || ""
         );
-      } catch (e) {
-        console.warn("AndroidBridge notif error:", e);
-      }
+      } catch (e) {}
     }
 
     if (typeof Notification !== "undefined" && Notification.permission === "granted") {
@@ -195,6 +194,135 @@
     }
   });
 
+  const APP_INFO = {
+    name: "KelasKita",
+    version: "1.1.0",
+    creator: "Hendro Atmoko",
+    address: "Kemasan RT 02 RW 03",
+    postalCode: "57555",
+    regency: "Sukoharjo",
+    facebook: "https://www.facebook.com/hendroatmoko.official"
+  };
+
+  function showConfirmModal(message, onConfirm, title = "Konfirmasi KelasKita") {
+    openModal(`
+      <div class="card-header">
+        <h3 class="card-title">${esc(title)}</h3>
+        <button type="button" class="btn btn-xs btn-outline" id="cfm-close">✕</button>
+      </div>
+      <p style="font-size:13.5px;color:#334155;margin:6px 0 16px;line-height:1.5;">${esc(message)}</p>
+      <div class="btn-row">
+        <button type="button" class="btn btn-outline" id="cfm-cancel">Batal</button>
+        <button type="button" class="btn btn-primary" id="cfm-ok">Ya, Lanjutkan</button>
+      </div>
+    `);
+    document.getElementById("cfm-close").onclick = closeModal;
+    document.getElementById("cfm-cancel").onclick = closeModal;
+    document.getElementById("cfm-ok").onclick = async () => {
+      closeModal();
+      if (typeof onConfirm === "function") await onConfirm();
+    };
+  }
+
+  function openExternalLink(url) {
+    if (window.AndroidBridge && typeof window.AndroidBridge.openExternalUrl === "function") {
+      window.AndroidBridge.openExternalUrl(url);
+    } else {
+      window.open(url, "_blank", "noopener");
+    }
+  }
+
+  function openAboutModal() {
+    openModal(`
+      <div class="card-header">
+        <h3 class="card-title">ℹ️ Tentang Aplikasi</h3>
+        <button type="button" class="btn btn-xs btn-outline" id="ab-close">✕</button>
+      </div>
+      <div class="about-hero">
+        <div style="font-size:42px;line-height:1;">🎓</div>
+        <h3 style="margin:6px 0 2px;">${esc(APP_INFO.name)}</h3>
+        <span class="about-badge">Versi ${esc(APP_INFO.version)}</span>
+      </div>
+      <div class="track-row"><span class="track-sub">Nama Pembuat</span><b>${esc(APP_INFO.creator)}</b></div>
+      <div class="track-row"><span class="track-sub">Versi Aplikasi</span><b>v${esc(APP_INFO.version)}</b></div>
+      <div class="track-row"><span class="track-sub">Alamat</span><b style="text-align:right;">${esc(APP_INFO.address)}</b></div>
+      <div class="track-row"><span class="track-sub">Kode Pos</span><b>${esc(APP_INFO.postalCode)}</b></div>
+      <div class="track-row"><span class="track-sub">Kabupaten</span><b>${esc(APP_INFO.regency)}</b></div>
+      <button type="button" class="about-fb-btn" id="ab-open-fb">
+        📘 Kunjungi Facebook Resmi
+      </button>
+      <div style="text-align:center;font-size:11px;color:var(--text-muted);margin-top:8px;word-break:break-all;">
+        ${esc(APP_INFO.facebook)}
+      </div>
+    `);
+    document.getElementById("ab-close").onclick = closeModal;
+    document.getElementById("ab-open-fb").onclick = () => openExternalLink(APP_INFO.facebook);
+  }
+
+  function loadPersistedSeenNotifs(userId) {
+    try {
+      const raw = localStorage.getItem("kelaskita_seen_notifs_" + userId);
+      return new Set(raw ? JSON.parse(raw) : []);
+    } catch (e) {
+      return new Set();
+    }
+  }
+
+  function savePersistedSeenNotifs(userId, setObj) {
+    try {
+      const arr = Array.from(setObj).slice(-250);
+      localStorage.setItem("kelaskita_seen_notifs_" + userId, JSON.stringify(arr));
+    } catch (e) {}
+  }
+
+  async function syncAndroidBackgroundSession() {
+    if (!state.user || state.user.role === "developer") return;
+    if (!window.AndroidBridge || typeof window.AndroidBridge.saveBackgroundSession !== "function") return;
+    try {
+      const creds = await DB.getBackgroundAuthCredentials();
+      if (!creds || !creds.idToken) return;
+      window.AndroidBridge.saveBackgroundSession(
+        state.user.id || "",
+        state.user.role || "",
+        state.user.kelas || state.user.waliKelas || "",
+        creds.idToken,
+        creds.refreshToken,
+        creds.apiKey,
+        creds.projectId
+      );
+    } catch (e) {}
+  }
+
+  // Callback saat pengguna menekan notifikasi dari status bar Android
+  window.onAndroidNotificationClick = function (notifId, notifType, refId) {
+    if (!state.user) return;
+    if (notifId) {
+      state.seenNotifIds.add(notifId);
+      savePersistedSeenNotifs(state.user.id, state.seenNotifIds);
+      DB.markNotificationRead(notifId, state.user.id);
+    }
+    const found = state.notifications.find((n) => n.id === notifId) || {
+      id: notifId,
+      type: notifType,
+      refId: refId
+    };
+    openNotificationTarget(found);
+  };
+
+  function dismissRelatedNotifications(refId) {
+    if (!state.user || !refId) return;
+    getUserNotifications()
+      .filter((n) => n.refId === refId)
+      .forEach((n) => {
+        state.seenNotifIds.add(n.id);
+        DB.markNotificationRead(n.id, state.user.id);
+        if (window.AndroidBridge && typeof window.AndroidBridge.markNotificationDismissed === "function") {
+          window.AndroidBridge.markNotificationDismissed(n.id);
+        }
+      });
+    savePersistedSeenNotifs(state.user.id, state.seenNotifIds);
+  }
+
   function openModal(html) {
     modalSheet.innerHTML = html;
     modalOverlay.classList.remove("hidden");
@@ -232,21 +360,51 @@
   function checkIncomingNotifications() {
     if (!state.user) return;
     const mine = getUserNotifications();
+    // Hanya notifikasi yang BELUM dibaca (readBy tidak berisi user.id) dan BELUM pernah ditampilkan
+    const unreadNotifs = mine.filter((n) => !(n.readBy || []).includes(state.user.id));
+
     if (!state.notifReady) {
-      mine.forEach((n) => state.seenNotifIds.add(n.id));
+      state.seenNotifIds = loadPersistedSeenNotifs(state.user.id);
+      // Tandai notifikasi yang sudah dibaca sebagai seen agar tidak pernah muncul ulang
+      mine.forEach((n) => {
+        if ((n.readBy || []).includes(state.user.id)) {
+          state.seenNotifIds.add(n.id);
+          if (window.AndroidBridge && typeof window.AndroidBridge.markNotificationDismissed === "function") {
+            window.AndroidBridge.markNotificationDismissed(n.id);
+          }
+        }
+      });
+      // Tampilkan notifikasi baru yang belum pernah dilihat saat aplikasi baru dibuka
+      const unseenOnLaunch = unreadNotifs.filter((n) => !state.seenNotifIds.has(n.id));
+      unseenOnLaunch.forEach((n) => {
+        state.seenNotifIds.add(n.id);
+        triggerAndroidNotification(n);
+      });
+      savePersistedSeenNotifs(state.user.id, state.seenNotifIds);
       state.notifReady = true;
       return;
     }
-    const fresh = mine.filter((n) => !state.seenNotifIds.has(n.id));
-    fresh.forEach((n) => {
-      state.seenNotifIds.add(n.id);
-      triggerAndroidNotification(n);
-    });
+
+    const fresh = unreadNotifs.filter((n) => !state.seenNotifIds.has(n.id));
+    if (fresh.length) {
+      fresh.forEach((n) => {
+        state.seenNotifIds.add(n.id);
+        triggerAndroidNotification(n);
+      });
+      savePersistedSeenNotifs(state.user.id, state.seenNotifIds);
+    }
   }
 
   function openNotificationTarget(notif) {
     if (!state.user || !notif) return;
-    DB.markNotificationRead(notif.id, state.user.id);
+    if (notif.id) {
+      state.seenNotifIds.add(notif.id);
+      savePersistedSeenNotifs(state.user.id, state.seenNotifIds);
+      DB.markNotificationRead(notif.id, state.user.id);
+      if (window.AndroidBridge && typeof window.AndroidBridge.markNotificationDismissed === "function") {
+        window.AndroidBridge.markNotificationDismissed(notif.id);
+      }
+    }
     if (state.user.role === "siswa") {
       if (notif.type === "material" && notif.refId) {
         state.tab = "materials";
@@ -336,7 +494,18 @@
 
   function startSubscriptions() {
     stopSubscriptions();
+    if (!state.user) return;
     let initialDone = false;
+    let notifClassDocs = [];
+    let notifUserDocs = [];
+
+    const mergeNotifications = () => {
+      const map = new Map();
+      notifClassDocs.forEach((d) => map.set(d.id, d));
+      notifUserDocs.forEach((d) => map.set(d.id, d));
+      state.notifications = Array.from(map.values());
+    };
+
     const onUpdate = async () => {
       state.classes = await DB.getAllClasses(state.users);
       if (!initialDone) return;
@@ -344,15 +513,40 @@
       if (!isEditingActive()) render();
     };
 
-    activeUnsubs = [
-      DB.subscribe("users", (docs) => { state.users = docs; onUpdate(); }),
-      DB.subscribe("subjects", (docs) => { state.subjects = docs; onUpdate(); }),
-      DB.subscribe("materials", (docs) => { state.materials = docs; onUpdate(); }),
-      DB.subscribe("quizzes", (docs) => { state.quizzes = docs; onUpdate(); }),
-      DB.subscribe("material_logs", (docs) => { state.materialLogs = docs; onUpdate(); }),
-      DB.subscribe("quiz_submissions", (docs) => { state.quizSubmissions = docs; onUpdate(); }),
-      DB.subscribe("notifications", (docs) => { state.notifications = docs; onUpdate(); })
-    ];
+    // Mode Hemat Kuota: hanya berlangganan data yang relevan untuk role & kelas user
+    if (state.user.role === "siswa") {
+      const myClass = (state.user.kelas || "").toUpperCase();
+      state.users = [state.user];
+      activeUnsubs = [
+        DB.subscribeWhere("materials", "targetClass", myClass, (docs) => { state.materials = docs; onUpdate(); }),
+        DB.subscribeWhere("quizzes", "targetClass", myClass, (docs) => { state.quizzes = docs; onUpdate(); }),
+        DB.subscribeWhere("material_logs", "studentId", state.user.id, (docs) => { state.materialLogs = docs; onUpdate(); }),
+        DB.subscribeWhere("quiz_submissions", "studentId", state.user.id, (docs) => { state.quizSubmissions = docs; onUpdate(); }),
+        DB.subscribeWhere("notifications", "targetClass", myClass, (docs) => { notifClassDocs = docs; mergeNotifications(); onUpdate(); }),
+        DB.subscribeWhere("notifications", "targetUserId", state.user.id, (docs) => { notifUserDocs = docs; mergeNotifications(); onUpdate(); })
+      ];
+    } else if (state.user.role === "guru") {
+      activeUnsubs = [
+        DB.subscribeWhere("users", "role", "siswa", (docs) => { state.users = docs; onUpdate(); }),
+        DB.subscribe("subjects", (docs) => { state.subjects = docs; onUpdate(); }),
+        DB.subscribeWhere("materials", "teacherId", state.user.id, (docs) => { state.materials = docs; onUpdate(); }),
+        DB.subscribeWhere("quizzes", "teacherId", state.user.id, (docs) => { state.quizzes = docs; onUpdate(); }),
+        DB.subscribe("material_logs", (docs) => { state.materialLogs = docs; onUpdate(); }),
+        DB.subscribe("quiz_submissions", (docs) => { state.quizSubmissions = docs; onUpdate(); }),
+        DB.subscribeWhere("notifications", "targetUserId", state.user.id, (docs) => { state.notifications = docs; onUpdate(); })
+      ];
+    } else {
+      // Developer: akses penuh seluruh koleksi
+      activeUnsubs = [
+        DB.subscribe("users", (docs) => { state.users = docs; onUpdate(); }),
+        DB.subscribe("subjects", (docs) => { state.subjects = docs; onUpdate(); }),
+        DB.subscribe("materials", (docs) => { state.materials = docs; onUpdate(); }),
+        DB.subscribe("quizzes", (docs) => { state.quizzes = docs; onUpdate(); }),
+        DB.subscribe("material_logs", (docs) => { state.materialLogs = docs; onUpdate(); }),
+        DB.subscribe("quiz_submissions", (docs) => { state.quizSubmissions = docs; onUpdate(); }),
+        DB.subscribe("notifications", (docs) => { state.notifications = docs; onUpdate(); })
+      ];
+    }
     initialDone = true;
   }
 
@@ -363,20 +557,24 @@
     state.quizStep = "list";
     state.viewingMaterialId = null;
     state.takingQuizId = null;
-    state.seenNotifIds = new Set();
+    state.seenNotifIds = loadPersistedSeenNotifs(user.id);
     state.notifReady = false;
     sessionStorage.setItem(SESSION_KEY, JSON.stringify(user));
     if (window.self === window.top) {
       localStorage.setItem(SESSION_KEY, JSON.stringify(user));
     }
     startSubscriptions();
+    syncAndroidBackgroundSession();
     checkIncomingNotifications();
-    DB.enforceQuizDeadlines();
+    DB.enforceQuizDeadlines(state.quizzes, state.users, state.quizSubmissions);
     render();
   }
 
   async function logout() {
     stopSubscriptions();
+    if (window.AndroidBridge && typeof window.AndroidBridge.clearBackgroundSession === "function") {
+      window.AndroidBridge.clearBackgroundSession();
+    }
     await DB.signOut();
     state.user = null;
     state.seenNotifIds = new Set();
@@ -506,10 +704,14 @@
             </form>
           `}
         </div>
+        <button type="button" class="auth-about-link" id="auth-open-about">
+          ℹ️ Tentang Aplikasi · KelasKita v${esc(APP_INFO.version)}
+        </button>
       </div>
     `;
 
     document.getElementById("secret-logo-trigger").onclick = handleSecretLogoTap;
+    document.getElementById("auth-open-about").onclick = openAboutModal;
     document.getElementById("switch-guru").onclick = () => { state.authRole = "guru"; renderAuthScreen(); };
     document.getElementById("switch-siswa").onclick = () => { state.authRole = "siswa"; renderAuthScreen(); };
     document.getElementById("mode-login").onclick = () => { state.authMode = "login"; renderAuthScreen(); };
@@ -581,6 +783,7 @@
           </div>
         </div>
         <div class="topbar-actions">
+          <button type="button" class="icon-btn" id="btn-open-about" title="Tentang Aplikasi">ℹ️</button>
           <button type="button" class="icon-btn" id="btn-open-notifs" title="Notifikasi">
             🔔${unread > 0 ? `<span class="badge-dot">${unread}</span>` : ""}
           </button>
@@ -608,6 +811,7 @@
       </nav>
     `;
 
+    document.getElementById("btn-open-about").onclick = openAboutModal;
     document.getElementById("btn-open-notifs").onclick = openNotificationDrawerModal;
     document.querySelectorAll(".bottom-nav .nav-item").forEach((btn) => {
       btn.onclick = () => {
@@ -656,9 +860,7 @@
       <div class="card">
         <div class="card-header">
           <h3 class="card-title">Aksi Cepat Guru</h3>
-          <span class="pill ${state.dbMode === "cloud" ? "pill-green" : "pill-blue"}">
-            ${state.dbMode === "cloud" ? "☁️ Cloud Firestore" : "⚡ Firestore Lokal"}
-          </span>
+          <span class="pill pill-blue">KelasKita v${esc(APP_INFO.version)}</span>
         </div>
         <div class="btn-row">
           <button type="button" class="btn btn-primary" id="qa-new-mat">📘 + Buat Materi Baru</button>
@@ -865,10 +1067,11 @@
     });
 
     container.querySelectorAll("[data-del-mat]").forEach((btn) => {
-      btn.onclick = async () => {
-        if (!confirm("Hapus materi ini?")) return;
-        await DB.deleteDoc("materials", btn.dataset.delMat);
-        showToast("Materi berhasil dihapus.");
+      btn.onclick = () => {
+        showConfirmModal("Hapus materi ini secara permanen?", async () => {
+          await DB.deleteDoc("materials", btn.dataset.delMat);
+          showToast("Materi berhasil dihapus.");
+        }, "Hapus Materi");
       };
     });
   }
@@ -1000,7 +1203,12 @@
         </div>
 
         <div class="form-group">
-          <label class="form-label">Isi Materi (Editor Lengkap ala Microsoft Word)</label>
+          <label class="form-label">🎬 URL Video Pembelajaran (Opsional — YouTube / Google Drive / MP4)</label>
+          <input type="url" class="form-control" id="me-video-url" value="${esc(mat.videoUrl || "")}" placeholder="Tempel link video, misal: https://youtu.be/..." />
+        </div>
+
+        <div class="form-group">
+          <label class="form-label">Isi Materi (Editor Lengkap ala Microsoft Word · Tab Sisipkan → Video juga tersedia)</label>
           <div id="material-word-editor-mount"></div>
         </div>
 
@@ -1026,14 +1234,15 @@
     const collectAndSave = async (shouldSend) => {
       const title = document.getElementById("me-title").value.trim();
       const targetClass = document.getElementById("me-class").value;
+      const videoUrl = (document.getElementById("me-video-url").value || "").trim();
       const contentHtml = state.materialWordEditor.getHtml();
 
       if (!title) {
         showToast("Judul materi wajib diisi!", "error");
         return;
       }
-      if (!state.materialWordEditor.getText() && !contentHtml.includes("<img")) {
-        showToast("Isi materi tidak boleh kosong!", "error");
+      if (!state.materialWordEditor.getText() && !contentHtml.includes("<img") && !contentHtml.includes("<iframe") && !contentHtml.includes("<video") && !videoUrl) {
+        showToast("Isi materi atau URL video tidak boleh kosong!", "error");
         return;
       }
 
@@ -1041,6 +1250,7 @@
         subjectId: mat.subjectId,
         subjectName: mat.subjectName,
         title,
+        videoUrl,
         targetClass: targetClass.toUpperCase(),
         teacherId: state.user.id,
         teacherName: state.user.namaLengkap,
@@ -1219,10 +1429,11 @@
     });
 
     container.querySelectorAll("[data-del-quiz]").forEach((btn) => {
-      btn.onclick = async () => {
-        if (!confirm("Hapus paket soal ini?")) return;
-        await DB.deleteDoc("quizzes", btn.dataset.delQuiz);
-        showToast("Paket soal dihapus.");
+      btn.onclick = () => {
+        showConfirmModal("Hapus paket soal ini secara permanen?", async () => {
+          await DB.deleteDoc("quizzes", btn.dataset.delQuiz);
+          showToast("Paket soal dihapus.");
+        }, "Hapus Paket Soal");
       };
     });
   }
@@ -1285,7 +1496,12 @@
         </div>
 
         <div class="form-group">
-          <label class="form-label">Petunjuk Pengerjaan (Rich Text Editor)</label>
+          <label class="form-label">🎬 URL Video Pengantar Soal (Opsional — YouTube / Google Drive / MP4)</label>
+          <input type="url" class="form-control" id="qe-video-url" value="${esc(qz.videoUrl || "")}" placeholder="Tempel link video untuk soal, misal: https://youtu.be/..." />
+        </div>
+
+        <div class="form-group">
+          <label class="form-label">Petunjuk Pengerjaan (Rich Text Editor · Tombol 🎬 di tiap soal juga tersedia)</label>
           <div id="quiz-desc-editor-mount"></div>
         </div>
       </div>
@@ -1401,6 +1617,7 @@
         subjectId: qz.subjectId,
         subjectName: qz.subjectName,
         title: qz.title.trim(),
+        videoUrl: (document.getElementById("qe-video-url").value || "").trim(),
         descriptionHtml: qz.descriptionHtml,
         targetClass: qz.targetClass.toUpperCase(),
         teacherId: state.user.id,
@@ -1722,6 +1939,7 @@
           </div>
         </div>
         <div class="topbar-actions">
+          <button type="button" class="icon-btn" id="btn-open-about" title="Tentang Aplikasi">ℹ️</button>
           <button type="button" class="icon-btn" id="btn-open-notifs" title="Notifikasi">
             🔔${unread > 0 ? `<span class="badge-dot">${unread}</span>` : ""}
           </button>
@@ -1746,6 +1964,7 @@
       </nav>
     `;
 
+    document.getElementById("btn-open-about").onclick = openAboutModal;
     document.getElementById("btn-open-notifs").onclick = openNotificationDrawerModal;
     document.querySelectorAll(".bottom-nav .nav-item").forEach((btn) => {
       btn.onclick = () => {
@@ -1907,6 +2126,7 @@
     if (!mat) return;
     state.tab = "materials";
     state.viewingMaterialId = materialId;
+    dismissRelatedNotifications(materialId);
     await DB.recordMaterialOpened(mat, state.user);
     renderSiswaShell();
   }
@@ -1930,6 +2150,7 @@
             ✅ Tercatat dibuka oleh Anda pada: <b>${formatDateTime(log && log.openedAt)}</b>
           </div>
 
+          ${mat.videoUrl && window.KelasKitaBuildVideoHtml ? window.KelasKitaBuildVideoHtml(mat.videoUrl, "Video Materi: " + mat.title) : ""}
           <div class="doc-reader">${mat.contentHtml || ""}</div>
 
           <div style="margin-top:16px;padding-top:12px;border-top:1px solid var(--border);">
@@ -1970,8 +2191,9 @@
     state.tab = "quizzes";
     state.takingQuizId = quizId;
     state.studentQuizAnswers = {};
+    dismissRelatedNotifications(quizId);
 
-    await DB.enforceQuizDeadlines();
+    await DB.enforceQuizDeadlines(state.quizzes, state.users, state.quizSubmissions);
     const existing = state.quizSubmissions.find((s) => s.quizId === quizId && s.studentId === state.user.id);
     if (!existing && DB.nowMs() <= new Date(quiz.deadlineAt).getTime()) {
       await DB.recordQuizOpened(quiz, state.user);
@@ -2000,6 +2222,7 @@
           <div class="countdown-bar ${isDone ? "done" : (isLate ? "expired" : "")}" ${!isDone && !isLate ? `data-countdown="${esc(quiz.deadlineAt)}"` : ""}>
             ${isDone ? `✅ Selesai · Nilai Anda: ${sub.score}` : (isLate ? "⚠️ WAKTU HABIS — TERLAMBAT!" : "⏱ Sisa Waktu: " + cd.text)}
           </div>
+          ${quiz.videoUrl && window.KelasKitaBuildVideoHtml ? window.KelasKitaBuildVideoHtml(quiz.videoUrl, "Video Soal: " + quiz.title) : ""}
           <div class="doc-reader" style="font-size:13px;color:#334155;">${quiz.descriptionHtml || ""}</div>
           <div style="font-size:11.5px;color:var(--text-muted);margin-top:6px;">
             👨‍🏫 ${esc(quiz.teacherName)} · Batas: ${formatDateTime(quiz.deadlineAt)}
@@ -2088,12 +2311,13 @@
             state.studentQuizAnswers[ta.dataset.qtext] = ta.value;
           };
         });
-        form.onsubmit = async (ev) => {
+        form.onsubmit = (ev) => {
           ev.preventDefault();
-          if (!confirm("Kumpulkan jawaban Anda sekarang?")) return;
-          const result = await DB.submitQuizAnswers(quiz, state.user, state.studentQuizAnswers);
-          showToast(`Jawaban dikumpulkan! Nilai Anda: ${result.score}`, result.warningIssued ? "error" : "success");
-          renderSiswaShell();
+          showConfirmModal("Kumpulkan jawaban Anda sekarang?", async () => {
+            const result = await DB.submitQuizAnswers(quiz, state.user, state.studentQuizAnswers);
+            showToast(`Jawaban dikumpulkan! Nilai Anda: ${result.score}`, result.warningIssued ? "error" : "success");
+            renderSiswaShell();
+          }, "Kumpulkan Jawaban");
         };
       }
       return;
@@ -2165,15 +2389,19 @@
         <div class="track-row"><span class="track-sub">Alamat</span><b style="text-align:right;max-width:60%;">${esc(u.alamat || "-")}</b></div>
         <div class="track-row"><span class="track-sub">${isGuru ? "Wali Kelas" : "Kelas"}</span><b>${esc(isGuru ? u.waliKelas : u.kelas)}</b></div>
         <div class="track-row"><span class="track-sub">No. HP</span><b>${esc(u.noHp || "-")}</b></div>
-        <div class="track-row">
-          <span class="track-sub">Database Firestore</span>
-          <span class="pill ${state.dbMode === "cloud" ? "pill-green" : "pill-blue"}">${state.dbMode === "cloud" ? "☁️ Firebase Cloud" : "⚡ Mode Lokal"}</span>
-        </div>
+        <div class="track-row"><span class="track-sub">Versi Aplikasi</span><b>v${esc(APP_INFO.version)}</b></div>
       </div>
+
+      <button type="button" class="btn btn-soft btn-block" id="btn-profile-about" style="margin-bottom:10px;">
+        ℹ️ Tentang Aplikasi (About)
+      </button>
 
       <button type="button" class="btn btn-danger btn-block" id="btn-logout">🚪 Keluar dari Aplikasi</button>
     `;
-    document.getElementById("btn-logout").onclick = logout;
+    document.getElementById("btn-profile-about").onclick = openAboutModal;
+    document.getElementById("btn-logout").onclick = () => {
+      showConfirmModal("Apakah Anda yakin ingin keluar dari akun?", logout, "Keluar Aplikasi");
+    };
   }
 
   // ================= SHELL DEVELOPER (KHUSUS HENDRO) =================
@@ -2250,9 +2478,10 @@
         showToast(`Pengecekan selesai. ${cnt} peringatan keterlambatan diterbitkan.`, "success");
       };
       document.getElementById("dev-reset").onclick = () => {
-        if (!confirm("Reset seluruh database lokal ke data demo awal?")) return;
-        DB.resetDemoData();
-        showToast("Database demo berhasil direset!", "success");
+        showConfirmModal("Reset seluruh database lokal ke data demo awal?", () => {
+          DB.resetDemoData();
+          showToast("Database demo berhasil direset!", "success");
+        }, "Reset Data Demo");
       };
     } else if (state.devTab === "users") {
       container.innerHTML = `
@@ -2288,10 +2517,11 @@
           `).join("") || `<div class="empty-state">Tidak ada akun yang cocok.</div>`}
         `;
         listCard.querySelectorAll("[data-del-user]").forEach((btn) => {
-          btn.onclick = async () => {
-            if (!confirm("Hapus akun ini secara permanen?")) return;
-            await DB.deleteDoc("users", btn.dataset.delUser);
-            showToast("Akun dihapus.");
+          btn.onclick = () => {
+            showConfirmModal("Hapus akun ini secara permanen?", async () => {
+              await DB.deleteDoc("users", btn.dataset.delUser);
+              showToast("Akun dihapus.");
+            }, "Hapus Akun");
           };
         });
       };
@@ -2456,8 +2686,9 @@ Firestore Collections:
 
     if (state.user) {
       startSubscriptions();
+      syncAndroidBackgroundSession();
       checkIncomingNotifications();
-      await DB.enforceQuizDeadlines();
+      await DB.enforceQuizDeadlines(state.quizzes, state.users, state.quizSubmissions);
     }
 
     startRealtimeTicker();

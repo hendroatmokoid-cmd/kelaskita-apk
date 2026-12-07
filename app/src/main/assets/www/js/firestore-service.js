@@ -67,15 +67,15 @@
       return "NISP/NISN atau Password tidak cocok. Pastikan sudah mendaftar terlebih dahulu.";
     }
     if (code === "auth/operation-not-allowed") {
-      return "Metode Sign-in 'Email/Password' belum diaktifkan di Firebase Authentication Console.";
+      return "Layanan pendaftaran akun belum diaktifkan oleh pengelola aplikasi.";
     }
     if (code === "auth/operation-not-supported-in-this-environment") {
-      return "Buka Emulator menggunakan BUKA_EMULATOR.bat (http://localhost) agar Firebase Auth berjalan penuh.";
+      return "Buka Emulator menggunakan BUKA_EMULATOR.bat agar layanan login berjalan penuh.";
     }
     if (code === "auth/network-request-failed") {
-      return "Tidak ada koneksi internet untuk menghubungi Firebase.";
+      return "Tidak ada koneksi internet. Periksa jaringan Anda lalu coba lagi.";
     }
-    return (err && err.message) || "Terjadi kesalahan autentikasi Firebase.";
+    return "Gagal memproses autentikasi. Silakan coba beberapa saat lagi.";
   }
 
   class KelasKitaService {
@@ -123,17 +123,20 @@
           this.projectId = cfg.projectId;
 
           // Di dalam Dual-Phone Emulator (iframe) atau file://, gunakan Persistence.NONE
-          // agar HP Guru & HP Siswa masing-masing punya sesi Firebase Auth independen!
+          // agar HP Guru & HP Siswa masing-masing punya sesi independen!
           if (isEmbeddedEmulator || isFileProto) {
             await this.auth.setPersistence(global.firebase.auth.Auth.Persistence.NONE);
           } else {
             await this.auth.setPersistence(global.firebase.auth.Auth.Persistence.LOCAL);
+            // Aktifkan Cache Offline agar hemat kuota baca di paket Spark
+            try {
+              this.db.enablePersistence({ synchronizeTabs: true }).catch(() => {});
+            } catch (pe) {}
           }
 
           this.mode = "cloud";
-          console.info("[KelasKita] Terhubung ke Firebase Auth & Cloud Firestore:", cfg.projectId);
+          this.apiKey = cfg.apiKey;
         } catch (err) {
-          console.warn("[KelasKita] Gagal inisialisasi Firebase Cloud, beralih ke Mode Lokal:", err);
           this.mode = "local";
         }
       } else {
@@ -352,6 +355,22 @@
       return true;
     }
 
+    async getBackgroundAuthCredentials() {
+      if (this.mode !== "cloud" || !this.auth || !this.auth.currentUser) return null;
+      try {
+        const u = this.auth.currentUser;
+        const idToken = await u.getIdToken(false);
+        return {
+          idToken: idToken || "",
+          refreshToken: u.refreshToken || "",
+          apiKey: this.apiKey || "",
+          projectId: this.projectId || ""
+        };
+      } catch (e) {
+        return null;
+      }
+    }
+
     subscribe(collectionName, callback) {
       if (this.mode === "cloud" && this.db) {
         const unsub = this.db.collection(collectionName).onSnapshot(
@@ -359,9 +378,7 @@
             const docs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
             callback(docs);
           },
-          (err) => {
-            console.warn(`[KelasKita] Listener ${collectionName} error:`, err.message);
-          }
+          () => {}
         );
         return unsub;
       }
@@ -376,6 +393,22 @@
         const set = this.listeners.get(collectionName);
         if (set) set.delete(callback);
       };
+    }
+
+    subscribeWhere(collectionName, field, value, callback) {
+      if (this.mode === "cloud" && this.db) {
+        const unsub = this.db.collection(collectionName).where(field, "==", value).onSnapshot(
+          (snap) => {
+            const docs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+            callback(docs);
+          },
+          () => {}
+        );
+        return unsub;
+      }
+      return this.subscribe(collectionName, (docs) => {
+        callback(docs.filter((d) => d[field] === value));
+      });
     }
 
     // ================= AUTENTIKASI (FIREBASE AUTH + FALLBACK LOKAL, TANPA OTP) =================
@@ -498,7 +531,7 @@
           await this.auth.signInWithEmailAndPassword(authEmail, password);
           const profile = await this.getById("users", docId);
           if (!profile) {
-            throw new Error("Profil biodata Guru tidak ditemukan di Firestore.");
+            throw new Error("Data profil Guru tidak ditemukan.");
           }
           await this.ensureCloudDefaults();
           return profile;
@@ -524,7 +557,7 @@
           await this.auth.signInWithEmailAndPassword(authEmail, password);
           const profile = await this.getById("users", docId);
           if (!profile) {
-            throw new Error("Profil biodata Siswa tidak ditemukan di Firestore.");
+            throw new Error("Data profil Siswa tidak ditemukan.");
           }
           await this.ensureCloudDefaults();
           return profile;
