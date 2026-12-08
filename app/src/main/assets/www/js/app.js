@@ -49,8 +49,10 @@
     materialWordEditor: null,
     // Editor Soal
     quizStep: "list", // "list" | "pick_subject" | "editor"
+    quizInputMode: "word", // "word" (1 lembar MS Word copy-paste 10+ soal) | "items" (per butir)
     editingQuiz: null,
     quizDescEditor: null,
+    quizWordSheetEditor: null,
     quizQuestionEditors: {},
     // Siswa Viewer / Game Quiz Runner & Anti-Curang
     viewingMaterialId: null,
@@ -208,13 +210,20 @@
 
   const APP_INFO = {
     name: "KelasKita",
-    version: "1.2.0",
+    version: "1.3.0",
     creator: "Hendro Atmoko",
     address: "Kemasan RT 02 RW 03",
     postalCode: "57555",
     regency: "Sukoharjo",
     facebook: "https://www.facebook.com/hendroatmoko.official"
   };
+
+  function renderAvatarHtml(photoUrl, fallbackEmoji) {
+    if (photoUrl && String(photoUrl).startsWith("data:image/")) {
+      return `<img class="avatar-img" src="${photoUrl}" alt="Foto Profil" />`;
+    }
+    return fallbackEmoji;
+  }
 
   function hasNewUpdate() {
     const cfg = state.appVersionConfig;
@@ -966,7 +975,7 @@
     appEl.innerHTML = `
       <header class="topbar">
         <div class="topbar-left">
-          <div class="topbar-avatar">👨‍🏫</div>
+          <div class="topbar-avatar" style="overflow:hidden;">${renderAvatarHtml(state.user.photoUrl, "👨‍🏫")}</div>
           <div style="min-width:0;">
             <div class="topbar-title">${esc(state.user.namaLengkap)}</div>
             <div class="topbar-sub">Guru · NISP ${esc(state.user.nisp)} · Wali Kelas ${esc(state.user.waliKelas || "-")}</div>
@@ -1506,18 +1515,11 @@
           durationHours: 8,
           latePenaltyScore: 0,
           descriptionHtml: "<p>Kerjakan soal berikut dengan jujur sebelum batas waktu berakhir.</p>",
-          questions: [
-            {
-              id: "q_" + Date.now(),
-              type: "mc",
-              points: 50,
-              promptHtml: "<p>Tulis pertanyaan soal nomor 1 di sini...</p>",
-              options: { A: "Pilihan A", B: "Pilihan B", C: "Pilihan C", D: "Pilihan D" },
-              correctAnswer: "A"
-            }
-          ],
+          questions: [],
+          wordSheetHtml: "",
           status: "draft"
         };
+        state.quizInputMode = "word";
         state.quizStep = "editor";
         renderGuruShell();
       }, () => {
@@ -1598,6 +1600,7 @@
         const found = state.quizzes.find((q) => q.id === btn.dataset.editQuiz);
         if (!found) return;
         state.editingQuiz = JSON.parse(JSON.stringify(found));
+        state.quizInputMode = (found.questions && found.questions.length) ? "items" : "word";
         state.quizStep = "editor";
         renderGuruShell();
       };
@@ -1698,15 +1701,38 @@
         </div>
       </div>
 
-      <div class="section-title">
-        <span>Daftar Butir Soal (${qz.questions.length})</span>
-        <div style="display:flex;gap:6px;">
-          <button type="button" class="btn btn-xs btn-primary" id="btn-add-mc">+ Pilihan Ganda</button>
-          <button type="button" class="btn btn-xs btn-purple" id="btn-add-short">+ Isian/Esai</button>
+      <div class="card">
+        <div class="subtabs" style="margin-bottom:10px;">
+          <button type="button" class="subtab-btn ${state.quizInputMode === "word" ? "active" : ""}" id="qmode-word">📄 1 Lembar Word (Copy-Paste 10+ Soal)</button>
+          <button type="button" class="subtab-btn ${state.quizInputMode === "items" ? "active" : ""}" id="qmode-items">🧩 Per-Butir (${qz.questions.length} Soal)</button>
+        </div>
+
+        <div id="quiz-word-mode-panel" class="${state.quizInputMode === "word" ? "" : "hidden"}">
+          <div class="alert-box alert-info" style="font-size:11.5px;padding:9px 11px;margin-bottom:10px;">
+            <div>
+              <b>⚡ Cara Cepat Copy-Paste 10–40 Soal Sekaligus dari Microsoft Word:</b><br/>
+              Tempel langsung seluruh soal di lembar bawah dengan format nomor <code>1.</code> <code>2.</code> <code>3.</code>, pilihan <code>A.</code> <code>B.</code> <code>C.</code> <code>D.</code>, dan baris <code>Kunci: A</code> (atau beri tanda <code>*</code> di depan pilihan benar, misal <code>*A. 5 cm</code>). Soal tanpa pilihan A–D otomatis menjadi <b>Isian/Esai</b>!
+            </div>
+          </div>
+          <div class="btn-row" style="margin-bottom:8px;">
+            <button type="button" class="btn btn-xs btn-soft" id="btn-fill-word-sample">📋 Isi Contoh 5 Soal</button>
+            <button type="button" class="btn btn-xs btn-primary" id="btn-parse-word-now">⚡ Konversi ke Daftar Soal</button>
+          </div>
+          <div id="quiz-word-sheet-mount"></div>
+          <div id="quiz-word-parse-status" style="margin-top:8px;font-size:12px;font-weight:700;color:var(--emerald);"></div>
+        </div>
+
+        <div id="quiz-items-mode-panel" class="${state.quizInputMode === "items" ? "" : "hidden"}">
+          <div class="section-title" style="margin-top:2px;">
+            <span>Daftar Butir Soal (${qz.questions.length})</span>
+            <div style="display:flex;gap:6px;">
+              <button type="button" class="btn btn-xs btn-primary" id="btn-add-mc">+ Pilihan Ganda</button>
+              <button type="button" class="btn btn-xs btn-purple" id="btn-add-short">+ Isian/Esai</button>
+            </div>
+          </div>
+          <div id="quiz-questions-list"></div>
         </div>
       </div>
-
-      <div id="quiz-questions-list"></div>
 
       <div class="card">
         <div class="btn-row">
@@ -1718,9 +1744,16 @@
 
     state.quizDescEditor = new window.WordEditor("#quiz-desc-editor-mount", {
       placeholder: "Tulis petunjuk pengerjaan soal...",
-      minHeight: 90,
+      minHeight: 80,
       compact: true,
       initialHtml: qz.descriptionHtml || ""
+    });
+
+    state.quizWordSheetEditor = new window.WordEditor("#quiz-word-sheet-mount", {
+      placeholder: "Tempel (Ctrl+V) 10 soal sekaligus dari Microsoft Word di sini...\n\n1. Pertanyaan pertama...\nA. Pilihan A\nB. Pilihan B\nC. Pilihan C\nD. Pilihan D\nKunci: A",
+      minHeight: 300,
+      compact: false,
+      initialHtml: qz.wordSheetHtml || ""
     });
 
     const durSel = document.getElementById("qe-duration");
@@ -1729,7 +1762,78 @@
       customWrap.classList.toggle("hidden", durSel.value !== "custom");
     };
 
-    renderQuestionBuilderItems();
+    const parseWordSheetIntoQuiz = (showNotice = true) => {
+      if (!state.quizWordSheetEditor || !window.KelasKitaUtil) return 0;
+      const rawHtml = state.quizWordSheetEditor.getHtml();
+      qz.wordSheetHtml = rawHtml;
+      const parsed = window.KelasKitaUtil.parseWordSheetToQuestions(rawHtml);
+      if (parsed.length > 0) {
+        qz.questions = parsed;
+        const mcCnt = parsed.filter((x) => x.type === "mc").length;
+        const shCnt = parsed.length - mcCnt;
+        const stEl = document.getElementById("quiz-word-parse-status");
+        if (stEl) stEl.textContent = `✅ ${parsed.length} soal siap (${mcCnt} Pilihan Ganda, ${shCnt} Isian/Esai · Total bobot 100 poin).`;
+        const itemsTabBtn = document.getElementById("qmode-items");
+        if (itemsTabBtn) itemsTabBtn.textContent = `🧩 Per-Butir (${parsed.length} Soal)`;
+        if (showNotice) showToast(`Berhasil mengonversi ${parsed.length} soal dari 1 lembar Word!`, "success");
+      } else if (showNotice) {
+        showToast("Belum ada soal terdeteksi. Pastikan tiap soal diawali nomor 1. 2. 3.", "error");
+      }
+      return parsed.length;
+    };
+
+    document.getElementById("btn-fill-word-sample").onclick = () => {
+      const sampleHtml = `
+        <p>1. Hasil dari <b>12 × 5</b> adalah ...</p>
+        <p>A. 50</p><p>B. 60</p><p>C. 70</p><p>D. 80</p><p>Kunci: B</p>
+        <p>2. Segitiga siku-siku dengan sisi <b>a = 3 cm</b> dan <b>b = 4 cm</b> memiliki sisi miring ...</p>
+        <p>*A. 5 cm</p><p>B. 6 cm</p><p>C. 7 cm</p><p>D. 8 cm</p>
+        <p>3. Ibu kota negara Indonesia adalah ...</p>
+        <p>A. Bandung</p><p>B. Surabaya</p><p>C. Jakarta</p><p>D. Medan</p><p>Kunci: C</p>
+        <p>4. Nilai dari <b>√144</b> adalah ... (Isian singkat)</p>
+        <p>Kunci: 12</p>
+        <p>5. Sebutkan rumus luas lingkaran beserta keterangannya!</p>
+      `;
+      state.quizWordSheetEditor.setHtml(sampleHtml);
+      parseWordSheetIntoQuiz(true);
+    };
+
+    document.getElementById("btn-parse-word-now").onclick = () => {
+      const cnt = parseWordSheetIntoQuiz(true);
+      if (cnt > 0) {
+        state.quizInputMode = "items";
+        document.getElementById("qmode-word").classList.remove("active");
+        document.getElementById("qmode-items").classList.add("active");
+        document.getElementById("quiz-word-mode-panel").classList.add("hidden");
+        document.getElementById("quiz-items-mode-panel").classList.remove("hidden");
+        renderQuestionBuilderItems();
+      }
+    };
+
+    document.getElementById("qmode-word").onclick = () => {
+      if (state.quizInputMode === "items") syncQuestionsFromDOM();
+      state.quizInputMode = "word";
+      document.getElementById("qmode-word").classList.add("active");
+      document.getElementById("qmode-items").classList.remove("active");
+      document.getElementById("quiz-word-mode-panel").classList.remove("hidden");
+      document.getElementById("quiz-items-mode-panel").classList.add("hidden");
+    };
+
+    document.getElementById("qmode-items").onclick = () => {
+      if (state.quizInputMode === "word" && state.quizWordSheetEditor && state.quizWordSheetEditor.getText().trim()) {
+        parseWordSheetIntoQuiz(false);
+      }
+      state.quizInputMode = "items";
+      document.getElementById("qmode-word").classList.remove("active");
+      document.getElementById("qmode-items").classList.add("active");
+      document.getElementById("quiz-word-mode-panel").classList.add("hidden");
+      document.getElementById("quiz-items-mode-panel").classList.remove("hidden");
+      renderQuestionBuilderItems();
+    };
+
+    if (state.quizInputMode === "items") {
+      renderQuestionBuilderItems();
+    }
 
     document.getElementById("qe-back").onclick = () => {
       state.quizStep = "list";
@@ -1745,6 +1849,13 @@
       qz.durationHours = durSel.value === "custom"
         ? (parseFloat(document.getElementById("qe-custom-hours").value) || 8)
         : parseFloat(durSel.value);
+
+      if (state.quizInputMode === "word") {
+        if (state.quizWordSheetEditor && state.quizWordSheetEditor.getText().trim()) {
+          parseWordSheetIntoQuiz(false);
+        }
+        return;
+      }
 
       qz.questions.forEach((item, idx) => {
         const ed = state.quizQuestionEditors[item.id];
@@ -1820,6 +1931,7 @@
         deadlineAt,
         latePenaltyScore: qz.latePenaltyScore,
         questions: qz.questions,
+        wordSheetHtml: qz.wordSheetHtml || "",
         status: shouldSend ? "sent" : (qz.status || "draft"),
         createdAt: qz.createdAt || DB.nowISO(),
         updatedAt: DB.nowISO()
@@ -2153,6 +2265,7 @@
         id: s.id,
         nisn: s.nisn || "-",
         namaLengkap: s.namaLengkap || "Siswa",
+        photoUrl: s.photoUrl || "",
         scores: []
       });
     });
@@ -2162,6 +2275,7 @@
           id: sub.studentId,
           nisn: sub.studentNisn || "-",
           namaLengkap: sub.studentName || "Siswa",
+          photoUrl: "",
           scores: []
         });
       }
@@ -2176,6 +2290,7 @@
         id: st.id,
         nisn: st.nisn,
         namaLengkap: st.namaLengkap,
+        photoUrl: st.photoUrl || "",
         completedCount,
         totalScore,
         avgScore
@@ -2228,18 +2343,21 @@
         <div class="podium-wrap">
           <div class="podium-box podium-2">
             <div class="podium-medal">🥈</div>
+            ${top2 ? `<div class="podium-avatar">${renderAvatarHtml(top2.photoUrl, "🎒")}</div>` : ""}
             <div class="podium-name">${top2 ? esc(top2.namaLengkap) : "-"}</div>
             <div class="podium-score">${top2 ? top2.avgScore : "-"}</div>
             <div style="font-size:10.5px;color:var(--text-muted);">Juara 2</div>
           </div>
           <div class="podium-box podium-1">
             <div class="podium-medal">🥇</div>
+            ${top1 ? `<div class="podium-avatar">${renderAvatarHtml(top1.photoUrl, "🎒")}</div>` : ""}
             <div class="podium-name">${top1 ? esc(top1.namaLengkap) : "-"}</div>
             <div class="podium-score">${top1 ? top1.avgScore : "-"}</div>
             <div style="font-size:10.5px;color:#B45309;font-weight:700;">Juara 1</div>
           </div>
           <div class="podium-box podium-3">
             <div class="podium-medal">🥉</div>
+            ${top3 ? `<div class="podium-avatar">${renderAvatarHtml(top3.photoUrl, "🎒")}</div>` : ""}
             <div class="podium-name">${top3 ? esc(top3.namaLengkap) : "-"}</div>
             <div class="podium-score">${top3 ? top3.avgScore : "-"}</div>
             <div style="font-size:10.5px;color:var(--text-muted);">Juara 3</div>
@@ -2256,8 +2374,9 @@
             const medal = idx === 0 ? "🥇" : (idx === 1 ? "🥈" : (idx === 2 ? "🥉" : `#${idx + 1}`));
             return `
               <div class="track-row" style="${isMe ? "background:#EFF6FF;margin:0 -8px;padding:10px 8px;border-radius:10px;" : ""}">
-                <div style="display:flex;align-items:center;gap:10px;">
-                  <div style="width:28px;text-align:center;font-weight:800;font-size:15px;">${medal}</div>
+                <div style="display:flex;align-items:center;gap:9px;">
+                  <div style="width:24px;text-align:center;font-weight:800;font-size:14px;">${medal}</div>
+                  <div class="mini-avatar">${renderAvatarHtml(r.photoUrl, "🎒")}</div>
                   <div>
                     <div class="track-name">${esc(r.namaLengkap)} ${isMe ? `<span class="pill pill-blue">Anda</span>` : ""}</div>
                     <div class="track-sub">NISN ${esc(r.nisn)} · ${r.completedCount} soal dinilai · ${esc(window.KelasKitaUtil ? window.KelasKitaUtil.getPredikat(r.avgScore) : "")}</div>
@@ -2297,7 +2416,7 @@
     appEl.innerHTML = `
       <header class="topbar">
         <div class="topbar-left">
-          <div class="topbar-avatar">🎒</div>
+          <div class="topbar-avatar" style="overflow:hidden;">${renderAvatarHtml(state.user.photoUrl, "🎒")}</div>
           <div style="min-width:0;">
             <div class="topbar-title">${esc(state.user.namaLengkap)}</div>
             <div class="topbar-sub">Siswa Kelas ${esc(state.user.kelas)} · NISN ${esc(state.user.nisn)}</div>
@@ -3000,11 +3119,19 @@
     container.innerHTML = `
       <div class="card">
         <div style="text-align:center;margin-bottom:14px;">
-          <div style="width:68px;height:68px;margin:0 auto 8px;border-radius:20px;background:var(--primary-soft);display:flex;align-items:center;justify-content:center;font-size:34px;">
-            ${isGuru ? "👨‍🏫" : "🎒"}
+          <div class="profile-avatar-wrap">
+            <div class="profile-avatar-circle">
+              ${renderAvatarHtml(u.photoUrl, isGuru ? "👨‍🏫" : "🎒")}
+            </div>
+            <button type="button" class="profile-cam-btn" id="btn-pick-photo" title="Ganti Foto Profil">📷</button>
           </div>
+          <input type="file" accept="image/*" id="profile-photo-input" class="hidden" />
           <h3 style="margin:0;">${esc(u.namaLengkap)}</h3>
-          <span class="pill pill-blue" style="margin-top:4px;">${isGuru ? "Akun Guru" : "Akun Siswa"}</span>
+          <div style="display:flex;justify-content:center;gap:6px;margin-top:6px;flex-wrap:wrap;">
+            <span class="pill pill-blue">${isGuru ? "Akun Guru" : "Akun Siswa"}</span>
+            <button type="button" class="btn btn-xs btn-soft" id="btn-change-photo-txt">📷 ${u.photoUrl ? "Ganti Foto" : "Pasang Foto Profil"}</button>
+            ${u.photoUrl ? `<button type="button" class="btn btn-xs btn-outline" id="btn-remove-photo">🗑️ Hapus Foto</button>` : ""}
+          </div>
         </div>
 
         <div class="track-row"><span class="track-sub">${isGuru ? "NISP" : "NISN"}</span><b>${esc(isGuru ? u.nisp : u.nisn)}</b></div>
@@ -3028,6 +3155,39 @@
 
       <button type="button" class="btn btn-danger btn-block" id="btn-logout">🚪 Keluar dari Aplikasi</button>
     `;
+    const photoInput = document.getElementById("profile-photo-input");
+    const triggerPhotoPick = () => { if (photoInput) photoInput.click(); };
+    document.getElementById("btn-pick-photo").onclick = triggerPhotoPick;
+    document.getElementById("btn-change-photo-txt").onclick = triggerPhotoPick;
+    if (photoInput) {
+      photoInput.onchange = async (ev) => {
+        const file = ev.target.files && ev.target.files[0];
+        if (!file || !window.KelasKitaUtil) return;
+        try {
+          const dataUrl = await window.KelasKitaUtil.compressProfilePhoto(file);
+          await DB.updateDoc("users", u.id, { photoUrl: dataUrl });
+          state.user = { ...state.user, photoUrl: dataUrl };
+          sessionStorage.setItem(SESSION_KEY, JSON.stringify(state.user));
+          if (window.self === window.top) localStorage.setItem(SESSION_KEY, JSON.stringify(state.user));
+          showToast("Foto profil berhasil diperbarui!", "success");
+          render();
+        } catch (err) {
+          showToast(err.message || "Gagal memproses foto.", "error");
+        }
+        photoInput.value = "";
+      };
+    }
+    const rmPhotoBtn = document.getElementById("btn-remove-photo");
+    if (rmPhotoBtn) {
+      rmPhotoBtn.onclick = async () => {
+        await DB.updateDoc("users", u.id, { photoUrl: "" });
+        state.user = { ...state.user, photoUrl: "" };
+        sessionStorage.setItem(SESSION_KEY, JSON.stringify(state.user));
+        if (window.self === window.top) localStorage.setItem(SESSION_KEY, JSON.stringify(state.user));
+        showToast("Foto profil dihapus.");
+        render();
+      };
+    }
     const kopBtn = document.getElementById("btn-profile-kop");
     if (kopBtn) kopBtn.onclick = openSchoolHeaderModal;
     document.getElementById("btn-profile-about").onclick = openAboutModal;
@@ -3044,6 +3204,11 @@
       <div class="card-header">
         <h3 class="card-title">${isGuru ? "👨‍🏫 Detail Biodata Guru" : "🎒 Detail Biodata Siswa"}</h3>
         <button type="button" class="btn btn-xs btn-outline" id="dud-close">✕</button>
+      </div>
+      <div style="text-align:center;margin-bottom:10px;">
+        <div class="profile-avatar-circle" style="width:68px;height:68px;margin:0 auto;font-size:30px;">
+          ${renderAvatarHtml(user.photoUrl, isGuru ? "👨‍🏫" : "🎒")}
+        </div>
       </div>
       <form id="dev-edit-user-form">
         <div class="form-group">

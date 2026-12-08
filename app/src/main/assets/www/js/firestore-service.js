@@ -477,7 +477,7 @@
       const doc = await this.getById("app_config", "version");
       return doc || {
         id: "version",
-        latestVersion: "1.2.0",
+        latestVersion: "1.3.0",
         downloadUrl: "https://github.com/hendroatmokoid-cmd/kelaskita-apk/releases/latest/download/KelasKita.apk",
         releaseNotes: "Pembaruan fitur terbaru KelasKita.",
         forceUpdate: false
@@ -1247,7 +1247,7 @@
       const seedAppConfig = [
         {
           id: "version",
-          latestVersion: "1.2.0",
+          latestVersion: "1.3.0",
           downloadUrl: "https://github.com/hendroatmokoid-cmd/kelaskita-apk/releases/latest/download/KelasKita.apk",
           releaseNotes: "Versi terbaru KelasKita dengan mode game soal, anti-curang, prestasi PDF & manajemen whitelist.",
           forceUpdate: false

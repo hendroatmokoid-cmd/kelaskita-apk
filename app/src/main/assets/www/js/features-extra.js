@@ -101,6 +101,210 @@
       if (avg >= 78) return "B (Baik)";
       if (avg >= 65) return "C (Cukup)";
       return "D (Perlu Bimbingan)";
+    },
+
+    /**
+     * Kompres foto profil menjadi persegi 144x144 JPEG (~4-7 KB saja!)
+     * Super hemat kuota Firestore Spark (500 user hanya ~3 MB dari batas 1.024 MB).
+     */
+    compressProfilePhoto(file) {
+      return new Promise((resolve, reject) => {
+        if (!file) return reject(new Error("File foto tidak dipilih."));
+        const reader = new FileReader();
+        reader.onerror = () => reject(new Error("Gagal membaca file foto."));
+        reader.onload = (e) => {
+          const img = new Image();
+          img.onerror = () => reject(new Error("Format gambar tidak didukung."));
+          img.onload = () => {
+            const size = 144;
+            const canvas = document.createElement("canvas");
+            canvas.width = size;
+            canvas.height = size;
+            const ctx = canvas.getContext("2d");
+
+            // Center square crop agar wajah tidak gepeng
+            const minSide = Math.min(img.width, img.height);
+            const sx = Math.floor((img.width - minSide) / 2);
+            const sy = Math.floor((img.height - minSide) / 2);
+            ctx.fillStyle = "#FFFFFF";
+            ctx.fillRect(0, 0, size, size);
+            ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
+
+            const dataUrl = canvas.toDataURL("image/jpeg", 0.72);
+            resolve(dataUrl);
+          };
+          img.src = e.target.result;
+        };
+        reader.readAsDataURL(file);
+      });
+    },
+
+    /**
+     * Parser cerdas 1-Lembar Microsoft Word -> Array Butir Soal Otomatis!
+     * Mendukung copy-paste langsung dari MS Word / Google Docs / WhatsApp:
+     *   1. Pertanyaan... (mendukung bold, rumus, gambar, tabel)
+     *   A. Pilihan A
+     *   B. Pilihan B
+     *   C. Pilihan C
+     *   D. Pilihan D
+     *   Kunci: A  (atau tanda * di depan pilihan benar, misal *A. Pilihan A)
+     * Jika tidak ada pilihan A-D -> otomatis dibuat sebagai Soal Isian/Esai!
+     */
+    parseWordSheetToQuestions(htmlContent) {
+      const container = document.createElement("div");
+      container.innerHTML = htmlContent || "";
+
+      // Pecah blok HTML (p, div, li, tr, figure, table, br) menjadi daftar baris ber-HTML
+      const rawBlocks = [];
+      const extractBlocks = (node) => {
+        if (!node) return;
+        if (node.nodeType === 3) {
+          const txt = node.textContent || "";
+          txt.split(/\r?\n/).forEach((line) => {
+            if (line.trim()) rawBlocks.push({ text: line.trim(), html: escHtml(line.trim()) });
+          });
+          return;
+        }
+        if (node.nodeType !== 1) return;
+        const tag = node.tagName.toUpperCase();
+        if (tag === "BR") return;
+        if (tag === "TABLE" || tag === "FIGURE" || node.classList.contains("doc-video-wrap") || node.classList.contains("doc-callout")) {
+          rawBlocks.push({ text: (node.innerText || "").trim(), html: node.outerHTML, isMedia: true });
+          return;
+        }
+        if (tag === "OL" || tag === "UL") {
+          const isOrdered = tag === "OL";
+          let idx = 1;
+          Array.from(node.children).forEach((li) => {
+            const innerTxt = (li.innerText || "").trim();
+            const innerHtml = (li.innerHTML || "").trim();
+            if (innerTxt || innerHtml.includes("<img")) {
+              const prefix = isOrdered && !/^\d+[\.\)]\s/.test(innerTxt) ? `${idx}. ` : "";
+              rawBlocks.push({ text: prefix + innerTxt, html: prefix + innerHtml });
+              idx++;
+            }
+          });
+          return;
+        }
+        if (["P", "DIV", "H1", "H2", "H3", "H4", "BLOCKQUOTE"].includes(tag)) {
+          // Jika berisi <br> di dalam 1 <p>/<div>, pecah per baris
+          const hasBlockChild = Array.from(node.children).some((ch) =>
+            ["P", "DIV", "OL", "UL", "TABLE", "FIGURE"].includes(ch.tagName.toUpperCase())
+          );
+          if (hasBlockChild) {
+            Array.from(node.childNodes).forEach(extractBlocks);
+            return;
+          }
+          const parts = node.innerHTML.split(/<br\s*\/?>/i);
+          parts.forEach((pHtml) => {
+            const tmp = document.createElement("div");
+            tmp.innerHTML = pHtml;
+            const txt = (tmp.innerText || tmp.textContent || "").trim();
+            if (txt || pHtml.includes("<img") || pHtml.includes("<iframe")) {
+              rawBlocks.push({ text: txt, html: pHtml.trim() });
+            }
+          });
+          return;
+        }
+        Array.from(node.childNodes).forEach(extractBlocks);
+      };
+
+      Array.from(container.childNodes).forEach(extractBlocks);
+
+      const questions = [];
+      let current = null;
+
+      const pushCurrent = () => {
+        if (!current) return;
+        const hasOpts = Object.values(current.options).some((v) => v && v.trim() !== "");
+        if (hasOpts) {
+          current.type = "mc";
+          if (!["A", "B", "C", "D"].includes(current.correctAnswer)) {
+            current.correctAnswer = "A";
+          }
+        } else {
+          current.type = "short";
+          delete current.options;
+        }
+        current.promptHtml = current.promptParts.join("");
+        delete current.promptParts;
+        if (current.promptHtml.trim()) {
+          questions.push(current);
+        }
+        current = null;
+      };
+
+      const startNewQuestion = (cleanHtml) => {
+        pushCurrent();
+        current = {
+          id: "q_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 6),
+          type: "mc",
+          points: 10,
+          promptParts: [cleanHtml ? `<p>${cleanHtml}</p>` : ""],
+          options: { A: "", B: "", C: "", D: "" },
+          correctAnswer: ""
+        };
+      };
+
+      rawBlocks.forEach((blk) => {
+        const text = blk.text || "";
+        const html = blk.html || "";
+
+        // 1. Cek baris Kunci Jawaban: "Kunci: A" / "Jawaban: B" / "Jawab: 12"
+        const keyMatch = text.match(/^(?:kunci(?:\s+jawaban)?|jawaban|jawab|answer)\s*[:=\-]\s*(.+)$/i);
+        if (keyMatch && current) {
+          const val = keyMatch[1].trim();
+          const letterOnly = val.match(/^([A-Da-d])(?:[\.\)\s]|$)/);
+          const hasOptsSoFar = Object.values(current.options).some((v) => v);
+          current.correctAnswer = (hasOptsSoFar && letterOnly) ? letterOnly[1].toUpperCase() : val;
+          return;
+        }
+
+        // 2. Cek baris Pilihan Ganda: "A. teks", "*A. teks", "a) teks", "(B) teks"
+        const optMatch = text.match(/^(\*?)\s*\(?([A-Da-d])[\.\)]\s+(.+)$/);
+        if (optMatch && current) {
+          const isStarred = optMatch[1] === "*";
+          const letter = optMatch[2].toUpperCase();
+          let valText = optMatch[3].trim();
+          // Dukung tanda bintang di akhir juga: "5 cm *" atau "(Benar)"
+          const endStar = /\s*(\*|\(benar\))$/i.test(valText);
+          if (endStar) valText = valText.replace(/\s*(\*|\(benar\))$/i, "").trim();
+          current.options[letter] = valText;
+          if (isStarred || endStar) current.correctAnswer = letter;
+          return;
+        }
+
+        // 3. Cek baris Nomor Soal Baru: "1. ...", "2) ...", "Soal 3: ..."
+        const qMatch = text.match(/^(?:soal\s*)?(\d+)\s*[\.\)\:]\s*(.*)$/i);
+        if (qMatch && !blk.isMedia) {
+          // Bersihkan prefix nomor dari HTML sambil menjaga formatting (bold, italic, rumus)
+          const strippedHtml = html.replace(/^\s*(?:<[^>]+>)*\s*(?:soal\s*)?\d+\s*[\.\)\:]\s*/i, "");
+          startNewQuestion(strippedHtml || escHtml(qMatch[2] || ""));
+          return;
+        }
+
+        // 4. Lanjutan paragraf / gambar / tabel / video untuk soal aktif
+        if (!current) {
+          startNewQuestion(blk.isMedia ? "" : html);
+          if (blk.isMedia) current.promptParts.push(html);
+        } else {
+          current.promptParts.push(blk.isMedia ? html : `<p>${html}</p>`);
+        }
+      });
+
+      pushCurrent();
+
+      // Bagi rata bobot poin agar total pas 100
+      if (questions.length > 0) {
+        const basePts = Math.floor(100 / questions.length);
+        let remainder = 100 - basePts * questions.length;
+        questions.forEach((q) => {
+          q.points = basePts + (remainder > 0 ? 1 : 0);
+          if (remainder > 0) remainder--;
+        });
+      }
+
+      return questions;
     }
   };
 
