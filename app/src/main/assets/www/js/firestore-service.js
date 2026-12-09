@@ -43,20 +43,31 @@
     createdAt: "2026-01-01T00:00:00.000Z"
   };
 
+  // Daftar kelas khusus jenjang MTs (Madrasah Tsanawiyah: Kelas 7, 8, 9)
   const DEFAULT_CLASSES = [
-    "7A", "7B", "7C",
-    "8A", "8B", "8C",
-    "9A", "9B", "9C",
-    "X IPA 1", "X IPS 1", "XI IPA 1", "XII IPA 1"
+    "7A", "7B", "7C", "7D",
+    "8A", "8B", "8C", "8D",
+    "9A", "9B", "9C", "9D"
   ];
 
+  // Daftar Mata Pelajaran lengkap Kurikulum MTs (Kemenag RI: Rumpun PAI, Bahasa Arab & Umum)
   const DEFAULT_SUBJECTS = [
+    { id: "sub_qh", name: "Al-Qur'an Hadis", color: "#059669", icon: "📖" },
+    { id: "sub_aa", name: "Akidah Akhlak", color: "#10B981", icon: "🕌" },
+    { id: "sub_fikih", name: "Fikih", color: "#0D9488", icon: "⚖️" },
+    { id: "sub_ski", name: "Sejarah Kebudayaan Islam (SKI)", color: "#B45309", icon: "🏛️" },
+    { id: "sub_barab", name: "Bahasa Arab", color: "#047857", icon: "🌙" },
+    { id: "sub_ppkn", name: "Pendidikan Pancasila (PPKn)", color: "#DC2626", icon: "🇮🇩" },
+    { id: "sub_bind", name: "Bahasa Indonesia", color: "#E11D48", icon: "📚" },
     { id: "sub_mtk", name: "Matematika", color: "#2563EB", icon: "📐" },
-    { id: "sub_bind", name: "Bahasa Indonesia", color: "#DC2626", icon: "📚" },
-    { id: "sub_ipa", name: "IPA (Sains)", color: "#059669", icon: "🔬" },
-    { id: "sub_ips", name: "IPS", color: "#D97706", icon: "🌍" },
+    { id: "sub_ipa", name: "IPA (Ilmu Pengetahuan Alam)", color: "#16A34A", icon: "🔬" },
+    { id: "sub_ips", name: "IPS (Ilmu Pengetahuan Sosial)", color: "#D97706", icon: "🌍" },
     { id: "sub_bing", name: "Bahasa Inggris", color: "#7C3AED", icon: "🌐" },
-    { id: "sub_inf", name: "Informatika", color: "#0891B2", icon: "💻" }
+    { id: "sub_sbk", name: "Seni Budaya & Prakarya", color: "#DB2777", icon: "🎨" },
+    { id: "sub_pjok", name: "PJOK (Penjasorkes)", color: "#EA580C", icon: "⚽" },
+    { id: "sub_inf", name: "Informatika (TIK)", color: "#0891B2", icon: "💻" },
+    { id: "sub_bjawa", name: "Bahasa Jawa / Muatan Lokal", color: "#6D28D9", icon: "🎭" },
+    { id: "sub_tahfidz", name: "Tahfidz Al-Qur'an", color: "#15803D", icon: "✨" }
   ];
 
   function sanitizeId(raw) {
@@ -169,16 +180,17 @@
     async ensureCloudDefaults() {
       if (this.mode !== "cloud" || !this.db) return;
       try {
-        const snap = await this.db.collection("subjects").limit(1).get();
-        if (snap.empty) {
+        // Cek 1 dokumen mapel khas MTs (hemat Spark: hanya 1 read)
+        const fikihDoc = await this.db.collection("subjects").doc("sub_fikih").get();
+        if (!fikihDoc.exists) {
           const batch = this.db.batch();
           DEFAULT_SUBJECTS.forEach((s) => {
-            batch.set(this.db.collection("subjects").doc(s.id), { ...s, createdBy: "system" });
+            batch.set(this.db.collection("subjects").doc(s.id), { ...s, createdBy: "system" }, { merge: true });
           });
           await batch.commit();
         }
       } catch (e) {
-        console.warn("[KelasKita] Gagal seed mata pelajaran default ke Cloud:", e);
+        console.warn("[KelasKita] Gagal seed mata pelajaran MTs default ke Cloud:", e);
       }
     }
 
@@ -623,48 +635,120 @@
       return true;
     }
 
-    async activateGuruPro(guruId, { durationDays = 30, customEndIso = null, durationLabel = "30 Hari", proPlan = "bundle", customApiKey = null } = {}) {
+    async saveGuruProFeatures(guruId, {
+      aiEnabled = false,
+      aiDays = 30,
+      notifEnabled = false,
+      notifDays = 30,
+      customApiKey = null
+    } = {}) {
+      const existing = await this.getById("users", guruId) || {};
       const nowMs = this.nowMs();
-      const startIso = new Date(nowMs).toISOString();
-      const endIso = customEndIso
-        ? new Date(customEndIso).toISOString()
-        : new Date(nowMs + (Number(durationDays) || 30) * 86400 * 1000).toISOString();
+      const nowIso = new Date(nowMs).toISOString();
 
-      const planNames = { ai: "PRO AI (Chat & TTS)", notif: "PRO Notifikasi", bundle: "PRO BUNDEL (AI + Notifikasi)" };
+      const parsedAiDays = Math.max(1, parseInt(aiDays, 10) || 30);
+      const parsedNotifDays = Math.max(1, parseInt(notifDays, 10) || 30);
+      const aiForever = parsedAiDays === 9999;
+      const notifForever = parsedNotifDays === 9999;
+
+      const aiStartIso = aiEnabled ? nowIso : (existing.proAiStartedAt || null);
+      const aiEndIso = aiEnabled
+        ? (aiForever ? null : new Date(nowMs + parsedAiDays * 86400 * 1000).toISOString())
+        : null;
+
+      const notifStartIso = notifEnabled ? nowIso : (existing.proNotifStartedAt || null);
+      const notifEndIso = notifEnabled
+        ? (notifForever ? null : new Date(nowMs + parsedNotifDays * 86400 * 1000).toISOString())
+        : null;
+
+      const anyActive = !!(aiEnabled || notifEnabled);
+      const proPlan = (aiEnabled && notifEnabled) ? "bundle" : (aiEnabled ? "ai" : (notifEnabled ? "notif" : ""));
+
+      // Legacy fallback expiresAt (ambil tanggal terjauh jika ada yang berbatas waktu, atau null jika ada yang selamanya)
+      let legacyEndIso = null;
+      if (anyActive && !((aiEnabled && aiForever) || (notifEnabled && notifForever))) {
+        const candidates = [aiEndIso, notifEndIso].filter(Boolean).map((d) => new Date(d).getTime());
+        if (candidates.length) legacyEndIso = new Date(Math.max(...candidates)).toISOString();
+      }
+
       const patch = {
-        isPro: true,
-        proPlan: proPlan || "bundle",
+        proAiEnabled: !!aiEnabled,
+        proAiDays: parsedAiDays,
+        proAiForever: !!aiEnabled && aiForever,
+        proAiStartedAt: aiStartIso,
+        proAiExpiresAt: aiEndIso,
+        proAiStatus: aiEnabled ? "active" : (existing.proAiEnabled ? "stopped_manual" : (existing.proAiStatus || "inactive")),
+
+        proNotifEnabled: !!notifEnabled,
+        proNotifDays: parsedNotifDays,
+        proNotifForever: !!notifEnabled && notifForever,
+        proNotifStartedAt: notifStartIso,
+        proNotifExpiresAt: notifEndIso,
+        proNotifStatus: notifEnabled ? "active" : (existing.proNotifEnabled ? "stopped_manual" : (existing.proNotifStatus || "inactive")),
+
+        // Sinkronisasi field ringkasan untuk kompatibilitas
+        isPro: anyActive,
+        proPlan,
         proRequested: false,
-        proStatus: "active",
-        proStartedAt: startIso,
-        proExpiresAt: endIso,
-        proDurationLabel: durationLabel,
-        proStoppedAt: null,
-        proStopReason: ""
+        proStatus: anyActive ? "active" : "stopped_manual",
+        proStartedAt: anyActive ? (existing.proStartedAt || nowIso) : (existing.proStartedAt || null),
+        proExpiresAt: legacyEndIso,
+        proStoppedAt: anyActive ? null : nowIso,
+        proStopReason: anyActive ? "" : "Dinonaktifkan manual oleh Developer"
       };
+
       if (customApiKey !== null) {
         patch.customApiKey = String(customApiKey).trim();
       }
+
       await this.updateDoc("users", guruId, patch);
+
+      const parts = [];
+      if (aiEnabled) {
+        parts.push(`AI Chat & TTS: ${aiForever ? "Selamanya" : `${parsedAiDays} hari (s/d ${new Date(aiEndIso).toLocaleDateString("id-ID")})`}`);
+      }
+      if (notifEnabled) {
+        parts.push(`Notifikasi Siswa: ${notifForever ? "Selamanya" : `${parsedNotifDays} hari (s/d ${new Date(notifEndIso).toLocaleDateString("id-ID")})`}`);
+      }
 
       await this.sendClassNotification({
         targetClass: null,
         targetUserId: guruId,
-        type: "pro_status",
-        title: `👑 ${planNames[patch.proPlan] || "Akun Guru PRO"} Aktif!`,
-        body: `Selamat! Paket ${planNames[patch.proPlan] || "PRO"} aktif mulai ${new Date(startIso).toLocaleDateString("id-ID")} sampai ${new Date(endIso).toLocaleDateString("id-ID")}.`,
+        type: anyActive ? "pro_status" : "warning",
+        title: anyActive ? "👑 Pengaturan Fitur Guru PRO Diperbarui!" : "⏹️ Fitur Guru PRO Dinonaktifkan",
+        body: anyActive
+          ? `Fitur aktif Anda saat ini: ${parts.join(" | ")}.`
+          : "Akses fitur PRO (AI & Notifikasi) Anda saat ini dinonaktifkan oleh Developer.",
         refId: guruId,
         senderName: "Developer KelasKita"
       });
-      return { startIso, endIso };
+
+      return patch;
+    }
+
+    async activateGuruPro(guruId, opts = {}) {
+      const plan = opts.proPlan || "bundle";
+      const days = opts.durationDays || 30;
+      return this.saveGuruProFeatures(guruId, {
+        aiEnabled: plan === "ai" || plan === "bundle",
+        aiDays: days,
+        notifEnabled: plan === "notif" || plan === "bundle",
+        notifDays: days,
+        customApiKey: opts.customApiKey !== undefined ? opts.customApiKey : null
+      });
     }
 
     async stopGuruPro(guruId, reason = "Dihentikan manual oleh Developer", isAutoExpired = false) {
       const nowIso = this.nowISO();
+      const st = isAutoExpired ? "expired" : "stopped_manual";
       await this.updateDoc("users", guruId, {
+        proAiEnabled: false,
+        proAiStatus: st,
+        proNotifEnabled: false,
+        proNotifStatus: st,
         isPro: false,
         proRequested: false,
-        proStatus: isAutoExpired ? "expired" : "stopped_manual",
+        proStatus: st,
         proStoppedAt: nowIso,
         proStopReason: reason
       });
@@ -675,7 +759,7 @@
         type: "warning",
         title: isAutoExpired ? "⌛ Masa Aktif Guru PRO Berakhir" : "⏹️ Langganan Guru PRO Dihentikan",
         body: isAutoExpired
-          ? "Masa aktif Guru PRO Anda telah berakhir otomatis. Silakan ajukan perpanjangan untuk memakai AI Chat & TTS kembali."
+          ? "Masa aktif Guru PRO Anda telah berakhir otomatis. Silakan ajukan perpanjangan kembali."
           : `Akses Guru PRO Anda telah dihentikan oleh Developer (${reason}).`,
         refId: guruId,
         senderName: "Developer KelasKita"
@@ -687,8 +771,63 @@
       const nowMs = this.nowMs();
       const users = cachedUsers || await this.getAll("users");
       let stoppedCount = 0;
+
       for (const u of users) {
-        if (u.role === "guru" && u.isPro && u.proExpiresAt) {
+        if (u.role !== "guru") continue;
+
+        // Skema baru: cek masa aktif AI dan Notif secara terpisah
+        if (u.proAiEnabled !== undefined || u.proNotifEnabled !== undefined) {
+          let changed = false;
+          const patch = {};
+          const expiredNames = [];
+
+          if (u.proAiEnabled && !u.proAiForever && Number(u.proAiDays) !== 9999 && u.proAiExpiresAt) {
+            const expMs = new Date(u.proAiExpiresAt).getTime();
+            if (!isNaN(expMs) && nowMs >= expMs) {
+              patch.proAiEnabled = false;
+              patch.proAiStatus = "expired";
+              changed = true;
+              expiredNames.push("PRO AI (Chat & TTS)");
+            }
+          }
+
+          if (u.proNotifEnabled && !u.proNotifForever && Number(u.proNotifDays) !== 9999 && u.proNotifExpiresAt) {
+            const expMs = new Date(u.proNotifExpiresAt).getTime();
+            if (!isNaN(expMs) && nowMs >= expMs) {
+              patch.proNotifEnabled = false;
+              patch.proNotifStatus = "expired";
+              changed = true;
+              expiredNames.push("PRO Notifikasi Siswa");
+            }
+          }
+
+          if (changed) {
+            const nextAi = patch.proAiEnabled !== undefined ? patch.proAiEnabled : !!u.proAiEnabled;
+            const nextNotif = patch.proNotifEnabled !== undefined ? patch.proNotifEnabled : !!u.proNotifEnabled;
+            patch.isPro = nextAi || nextNotif;
+            patch.proPlan = (nextAi && nextNotif) ? "bundle" : (nextAi ? "ai" : (nextNotif ? "notif" : ""));
+            if (!patch.isPro) {
+              patch.proStatus = "expired";
+              patch.proStoppedAt = new Date(nowMs).toISOString();
+              patch.proStopReason = "Masa aktif Pro berakhir otomatis";
+            }
+            await this.updateDoc("users", u.id, patch);
+            await this.sendClassNotification({
+              targetClass: null,
+              targetUserId: u.id,
+              type: "warning",
+              title: `⌛ Masa Aktif ${expiredNames.join(" & ")} Berakhir`,
+              body: `Masa aktif fitur ${expiredNames.join(" dan ")} Anda telah berakhir otomatis. Silakan hubungi Developer untuk perpanjangan.`,
+              refId: u.id,
+              senderName: "Developer KelasKita"
+            });
+            stoppedCount++;
+          }
+          continue;
+        }
+
+        // Fallback akun lama (sebelum pemisahan masa aktif)
+        if (u.isPro && u.proExpiresAt) {
           const expMs = new Date(u.proExpiresAt).getTime();
           if (!isNaN(expMs) && nowMs >= expMs) {
             await this.stopGuruPro(u.id, "Masa aktif Pro berakhir otomatis", true);
@@ -1510,7 +1649,7 @@
       const seedSettings = [
         {
           id: "school_header",
-          namaSekolah: "SMP NEGERI 1 SUKOHARJO",
+          namaSekolah: "MTs NEGERI 1 SUKOHARJO",
           alamatSekolah: "Kemasan RT 02 RW 03, Kode Pos 57555, Kab. Sukoharjo",
           kelasInfo: "Tahun Pelajaran 2026/2027",
           kepalaSekolah: "Budi Santoso, S.Pd.",

@@ -243,7 +243,7 @@
 
   const APP_INFO = {
     name: APP_MODE === "guru" ? "KelasKita Guru" : (APP_MODE === "siswa" ? "KelasKita Siswa" : "KelasKita Developer"),
-    version: "2.1.0",
+    version: "2.2.0",
     creator: "Hendro Atmoko",
     address: "Kemasan RT 02 RW 03",
     postalCode: "57555",
@@ -267,13 +267,51 @@
   }
 
   function hasGuruProAI(user) {
-    if (!isGuruProActive(user)) return false;
+    if (!user) return false;
+    if (user.proAiEnabled !== undefined) {
+      if (!user.proAiEnabled) return false;
+      if (user.proAiForever || Number(user.proAiDays) === 9999 || !user.proAiExpiresAt) return true;
+      return DB.nowMs() < new Date(user.proAiExpiresAt).getTime();
+    }
+    // Fallback akun lama
+    if (!user.isPro) return false;
+    if (user.proExpiresAt && DB.nowMs() >= new Date(user.proExpiresAt).getTime()) return false;
     return !user.proPlan || user.proPlan === "ai" || user.proPlan === "bundle";
   }
 
   function hasGuruProNotif(user) {
-    if (!isGuruProActive(user)) return false;
+    if (!user) return false;
+    if (user.proNotifEnabled !== undefined) {
+      if (!user.proNotifEnabled) return false;
+      if (user.proNotifForever || Number(user.proNotifDays) === 9999 || !user.proNotifExpiresAt) return true;
+      return DB.nowMs() < new Date(user.proNotifExpiresAt).getTime();
+    }
+    // Fallback akun lama
+    if (!user.isPro) return false;
+    if (user.proExpiresAt && DB.nowMs() >= new Date(user.proExpiresAt).getTime()) return false;
     return user.proPlan === "notif" || user.proPlan === "bundle";
+  }
+
+  function getGuruProFeatureInfo(user, feature) {
+    if (!user) return { active: false, forever: false, days: 30, startedAt: null, expiresAt: null, label: "Tidak Aktif" };
+    const isAi = feature === "ai";
+    const active = isAi ? hasGuruProAI(user) : hasGuruProNotif(user);
+    const hasNew = isAi ? (user.proAiEnabled !== undefined) : (user.proNotifEnabled !== undefined);
+    const forever = hasNew
+      ? !!(isAi ? (user.proAiForever || Number(user.proAiDays) === 9999) : (user.proNotifForever || Number(user.proNotifDays) === 9999))
+      : (active && !user.proExpiresAt);
+    const days = hasNew
+      ? (Number(isAi ? user.proAiDays : user.proNotifDays) || 30)
+      : 30;
+    const startedAt = hasNew ? (isAi ? user.proAiStartedAt : user.proNotifStartedAt) : user.proStartedAt;
+    const expiresAt = hasNew ? (isAi ? user.proAiExpiresAt : user.proNotifExpiresAt) : user.proExpiresAt;
+    let label = "Tidak Aktif";
+    if (active) {
+      label = forever ? "♾️ Selamanya (9999)" : formatProRemaining(expiresAt);
+    } else if (expiresAt && DB.nowMs() >= new Date(expiresAt).getTime()) {
+      label = "⌛ Masa Aktif Habis";
+    }
+    return { active, forever, days, startedAt, expiresAt, label };
   }
 
   function getEffectiveGuruApiKey(user) {
@@ -281,6 +319,27 @@
       return String(user.customApiKey).trim();
     }
     return (state.aiProConfig && state.aiProConfig.apiKey) ? String(state.aiProConfig.apiKey).trim() : "";
+  }
+
+  function renderGuruBadgesHtml(user, size = "sm") {
+    if (!user || user.role !== "guru") return "";
+    const hasAi = hasGuruProAI(user);
+    const hasNotif = hasGuruProNotif(user);
+    if (!hasAi && !hasNotif) return "";
+    const sz = size === "lg" ? " lg" : "";
+    const blueCheckSvg = hasNotif
+      ? `<span class="wa-verified-badge${sz}" title="PRO Notifikasi Aktif"><svg viewBox="0 0 24 24" width="100%" height="100%" aria-hidden="true"><path fill="#1D9BF0" d="M22.25 12c0-1.43-.88-2.67-2.19-3.34.46-1.39.2-2.9-.81-3.91s-2.52-1.27-3.91-.81c-.66-1.31-1.91-2.19-3.34-2.19s-2.67.88-3.33 2.19c-1.4-.46-2.91-.2-3.92.81s-1.26 2.52-.8 3.91c-1.31.67-2.2 1.91-2.2 3.34s.89 2.67 2.2 3.34c-.46 1.39-.21 2.9.8 3.91s2.52 1.26 3.91.81c.67 1.31 1.91 2.19 3.34 2.19s2.68-.88 3.34-2.19c1.39.45 2.9.2 3.91-.81s1.27-2.52.81-3.91c1.31-.67 2.19-1.91 2.19-3.34z"/><path fill="#FFFFFF" d="M10.54 16.2L6.8 12.46l1.41-1.41 2.33 2.33 5.25-5.25 1.41 1.41-6.66 6.66z"/></svg></span>`
+      : "";
+    const proTag = hasAi
+      ? `<span class="pro-premium-badge${sz}" title="PRO AI Aktif">PRO</span>`
+      : "";
+    return `<span class="guru-badges-group">${blueCheckSvg}${proTag}</span>`;
+  }
+
+  function renderGuruNameWithBadges(user, { size = "sm", centered = false } = {}) {
+    const name = esc((user && user.namaLengkap) || "");
+    const badges = renderGuruBadgesHtml(user, size);
+    return `<span class="name-with-badges${centered ? " centered" : ""}"><span class="name-ellipsis">${name}</span>${badges}</span>`;
   }
 
   const THEME_PRESETS = [
@@ -367,13 +426,11 @@
   }
 
   function isGuruProActive(user) {
-    if (!user || !user.isPro) return false;
-    if (!user.proExpiresAt) return true;
-    return DB.nowMs() < new Date(user.proExpiresAt).getTime();
+    return hasGuruProAI(user) || hasGuruProNotif(user);
   }
 
   function formatProRemaining(expiresIso) {
-    if (!expiresIso) return "Tanpa batas";
+    if (!expiresIso) return "♾️ Selamanya";
     const diff = new Date(expiresIso).getTime() - DB.nowMs();
     if (diff <= 0) return "Sudah Berakhir";
     const days = Math.floor(diff / 86400000);
@@ -385,82 +442,144 @@
 
   function openActivateProModal(guruUser) {
     if (!guruUser) return;
-    const defEnd = new Date(DB.nowMs() + 30 * 86400 * 1000).toISOString().slice(0, 10);
-    const curPlan = guruUser.proPlan || guruUser.proRequestedPlan || "bundle";
+    const aiInfo = getGuruProFeatureInfo(guruUser, "ai");
+    const notifInfo = getGuruProFeatureInfo(guruUser, "notif");
+    const reqPlan = guruUser.proRequested ? (guruUser.proRequestedPlan || "bundle") : "";
+
+    // Jika sedang ada pengajuan baru, otomatis centang sesuai yang diajukan guru
+    const initAiChecked = aiInfo.active || reqPlan === "ai" || reqPlan === "bundle";
+    const initNotifChecked = notifInfo.active || reqPlan === "notif" || reqPlan === "bundle";
+    const initAiDays = guruUser.proAiDays !== undefined ? Number(guruUser.proAiDays) : 30;
+    const initNotifDays = guruUser.proNotifDays !== undefined ? Number(guruUser.proNotifDays) : 30;
+
     openModal(`
       <div class="card-header">
-        <h3 class="card-title">👑 Aktifkan / Perpanjang Guru PRO</h3>
+        <h3 class="card-title">👑 Atur Masa Aktif PRO (AI &amp; Notif)</h3>
         <button type="button" class="btn btn-xs btn-outline" id="ap-close">✕</button>
       </div>
       <div class="alert-box alert-info" style="font-size:12px;padding:8px 10px;">
         <div>
           <b>Guru:</b> ${esc(guruUser.namaLengkap)} (NISP ${esc(guruUser.nisp)})<br/>
-          ${guruUser.proExpiresAt ? `<b>Masa Aktif Saat Ini:</b> s/d ${formatDateTime(guruUser.proExpiresAt)}` : "Belum pernah berlangganan Pro"}
+          <b>✨ AI saat ini:</b> ${esc(aiInfo.label)}<br/>
+          <b>🔔 Notif saat ini:</b> ${esc(notifInfo.label)}
+          ${reqPlan ? `<br/><span style="color:#B45309;font-weight:700;">📩 Pengajuan guru: Paket ${reqPlan.toUpperCase()}</span>` : ""}
         </div>
       </div>
       <form id="activate-pro-form">
-        <div class="form-group">
-          <label class="form-label">Pilih Paket PRO *</label>
-          <select class="form-control" id="ap-plan">
-            <option value="bundle" ${curPlan === "bundle" ? "selected" : ""}>🔥 Paket Bundel (AI Chat/TTS + Notif Siswa · Diskon 60%)</option>
-            <option value="ai" ${curPlan === "ai" ? "selected" : ""}>✨ Paket PRO AI saja (Chat &amp; TTS)</option>
-            <option value="notif" ${curPlan === "notif" ? "selected" : ""}>🔔 Paket PRO Notifikasi Siswa saja</option>
-          </select>
+        <!-- PENGATURAN FITUR AI -->
+        <div style="border:1.5px solid #BFDBFE;background:#EFF6FF;border-radius:12px;padding:10px 12px;margin-bottom:10px;">
+          <label style="display:flex;align-items:center;gap:8px;font-weight:800;font-size:13px;color:#1E3A8A;cursor:pointer;margin-bottom:8px;">
+            <input type="checkbox" id="ap-ai-en" ${initAiChecked ? "checked" : ""} /> ✨ Aktifkan Fitur PRO AI (Chat &amp; TTS)
+          </label>
+          <div class="form-group" style="margin-bottom:6px;">
+            <label class="form-label" style="font-size:11.5px;">Masa Aktif AI (Hari — isi <b>9999</b> = Selamanya)</label>
+            <input type="number" class="form-control" id="ap-ai-days" value="${initAiDays}" min="1" max="9999" required />
+            <div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:5px;">
+              <button type="button" class="demo-chip" data-set-ai="7">7 hr</button>
+              <button type="button" class="demo-chip" data-set-ai="30">30 hr</button>
+              <button type="button" class="demo-chip" data-set-ai="90">90 hr</button>
+              <button type="button" class="demo-chip" data-set-ai="120">120 hr</button>
+              <button type="button" class="demo-chip" data-set-ai="360">360 hr</button>
+              <button type="button" class="demo-chip" data-set-ai="9999" style="background:#FEF3C7;color:#92400E;font-weight:800;">♾️ 9999 (Selamanya)</button>
+            </div>
+            <div id="ap-ai-preview" style="font-size:11.5px;color:#1D4ED8;font-weight:700;margin-top:5px;"></div>
+          </div>
         </div>
-        <div class="form-group">
-          <label class="form-label">Pilih Masa Aktif PRO *</label>
-          <select class="form-control" id="ap-duration">
-            <option value="7">7 Hari (Uji Coba)</option>
-            <option value="30" selected>30 Hari (1 Bulan)</option>
-            <option value="90">90 Hari (3 Bulan)</option>
-            <option value="180">180 Hari (6 Bulan)</option>
-            <option value="365">365 Hari (1 Tahun)</option>
-            <option value="custom">Pilih Tanggal Berakhir Custom</option>
-          </select>
+
+        <!-- PENGATURAN FITUR NOTIFIKASI -->
+        <div style="border:1.5px solid #DDD6FE;background:#F5F3FF;border-radius:12px;padding:10px 12px;margin-bottom:10px;">
+          <label style="display:flex;align-items:center;gap:8px;font-weight:800;font-size:13px;color:#5B21B6;cursor:pointer;margin-bottom:8px;">
+            <input type="checkbox" id="ap-notif-en" ${initNotifChecked ? "checked" : ""} /> 🔔 Aktifkan Fitur PRO Notifikasi Siswa
+          </label>
+          <div class="form-group" style="margin-bottom:6px;">
+            <label class="form-label" style="font-size:11.5px;">Masa Aktif Notif (Hari — isi <b>9999</b> = Selamanya)</label>
+            <input type="number" class="form-control" id="ap-notif-days" value="${initNotifDays}" min="1" max="9999" required />
+            <div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:5px;">
+              <button type="button" class="demo-chip" data-set-notif="7">7 hr</button>
+              <button type="button" class="demo-chip" data-set-notif="30">30 hr</button>
+              <button type="button" class="demo-chip" data-set-notif="90">90 hr</button>
+              <button type="button" class="demo-chip" data-set-notif="120">120 hr</button>
+              <button type="button" class="demo-chip" data-set-notif="360">360 hr</button>
+              <button type="button" class="demo-chip" data-set-notif="9999" style="background:#FEF3C7;color:#92400E;font-weight:800;">♾️ 9999 (Selamanya)</button>
+            </div>
+            <div id="ap-notif-preview" style="font-size:11.5px;color:#6D28D9;font-weight:700;margin-top:5px;"></div>
+          </div>
         </div>
-        <div class="form-group hidden" id="ap-custom-wrap">
-          <label class="form-label">Tanggal Berakhir (Pukul 23:59)</label>
-          <input type="date" class="form-control" id="ap-custom-date" value="${defEnd}" />
-        </div>
+
         <div class="form-group">
           <label class="form-label">🔑 API Key Khusus Guru Ini (Opsional — Hemat Kuota!)</label>
           <input type="text" class="form-control" id="ap-custom-key" value="${esc(guruUser.customApiKey || "")}" placeholder="Kosongkan untuk pakai API Key Global" />
           <div style="font-size:11px;color:var(--text-muted);margin-top:3px;">Isi API Key Gemini tersendiri untuk guru ini agar kuota tidak bercampur dengan guru lain.</div>
         </div>
-        <button type="submit" class="btn btn-warning btn-block">👑 Simpan &amp; Aktifkan Guru PRO</button>
+        <button type="submit" class="btn btn-warning btn-block">💾 Simpan Pengaturan Masa Aktif PRO</button>
       </form>
     `);
 
     document.getElementById("ap-close").onclick = closeModal;
-    const durSel = document.getElementById("ap-duration");
-    const custWrap = document.getElementById("ap-custom-wrap");
-    durSel.onchange = () => custWrap.classList.toggle("hidden", durSel.value !== "custom");
+
+    const aiEnEl = document.getElementById("ap-ai-en");
+    const aiDaysEl = document.getElementById("ap-ai-days");
+    const aiPrevEl = document.getElementById("ap-ai-preview");
+    const notifEnEl = document.getElementById("ap-notif-en");
+    const notifDaysEl = document.getElementById("ap-notif-days");
+    const notifPrevEl = document.getElementById("ap-notif-preview");
+
+    const updatePreviews = () => {
+      const aDays = parseInt(aiDaysEl.value, 10) || 0;
+      if (!aiEnEl.checked) {
+        aiPrevEl.textContent = "⏹️ Fitur AI akan DINONAKTIFKAN (centang tidak aktif).";
+      } else if (aDays === 9999) {
+        aiPrevEl.textContent = "♾️ Aktif SELAMANYA (hingga nominal diubah atau centang dimatikan).";
+      } else if (aDays > 0) {
+        const endD = new Date(DB.nowMs() + aDays * 86400 * 1000);
+        aiPrevEl.textContent = `⏳ Aktif ${aDays} hari (berakhir ${endD.toLocaleDateString("id-ID", { day: "2-digit", month: "short", year: "numeric" })}).`;
+      } else {
+        aiPrevEl.textContent = "⚠️ Masukkan jumlah hari minimal 1 (atau 9999 untuk selamanya).";
+      }
+
+      const nDays = parseInt(notifDaysEl.value, 10) || 0;
+      if (!notifEnEl.checked) {
+        notifPrevEl.textContent = "⏹️ Fitur Notifikasi akan DINONAKTIFKAN (centang tidak aktif).";
+      } else if (nDays === 9999) {
+        notifPrevEl.textContent = "♾️ Aktif SELAMANYA (hingga nominal diubah atau centang dimatikan).";
+      } else if (nDays > 0) {
+        const endD = new Date(DB.nowMs() + nDays * 86400 * 1000);
+        notifPrevEl.textContent = `⏳ Aktif ${nDays} hari (berakhir ${endD.toLocaleDateString("id-ID", { day: "2-digit", month: "short", year: "numeric" })}).`;
+      } else {
+        notifPrevEl.textContent = "⚠️ Masukkan jumlah hari minimal 1 (atau 9999 untuk selamanya).";
+      }
+    };
+
+    aiEnEl.onchange = updatePreviews;
+    aiDaysEl.oninput = updatePreviews;
+    notifEnEl.onchange = updatePreviews;
+    notifDaysEl.oninput = updatePreviews;
+
+    modalSheet.querySelectorAll("[data-set-ai]").forEach((b) => {
+      b.onclick = () => { aiDaysEl.value = b.dataset.setAi; aiEnEl.checked = true; updatePreviews(); };
+    });
+    modalSheet.querySelectorAll("[data-set-notif]").forEach((b) => {
+      b.onclick = () => { notifDaysEl.value = b.dataset.setNotif; notifEnEl.checked = true; updatePreviews(); };
+    });
+    updatePreviews();
 
     document.getElementById("activate-pro-form").onsubmit = async (ev) => {
       ev.preventDefault();
-      const proPlan = document.getElementById("ap-plan").value;
+      const aiEnabled = !!aiEnEl.checked;
+      const aiDays = parseInt(aiDaysEl.value, 10) || 30;
+      const notifEnabled = !!notifEnEl.checked;
+      const notifDays = parseInt(notifDaysEl.value, 10) || 30;
       const customApiKey = document.getElementById("ap-custom-key").value;
-      if (durSel.value === "custom") {
-        const dStr = document.getElementById("ap-custom-date").value;
-        if (!dStr) { showToast("Pilih tanggal berakhir!", "error"); return; }
-        await DB.activateGuruPro(guruUser.id, {
-          customEndIso: dStr + "T23:59:59",
-          durationLabel: "Custom s/d " + dStr,
-          proPlan,
-          customApiKey
-        });
-      } else {
-        const days = parseInt(durSel.value, 10) || 30;
-        const labelMap = { 7: "7 Hari", 30: "30 Hari (1 Bulan)", 90: "90 Hari (3 Bulan)", 180: "180 Hari (6 Bulan)", 365: "365 Hari (1 Tahun)" };
-        await DB.activateGuruPro(guruUser.id, {
-          durationDays: days,
-          durationLabel: labelMap[days] || (days + " Hari"),
-          proPlan,
-          customApiKey
-        });
-      }
+
+      await DB.saveGuruProFeatures(guruUser.id, {
+        aiEnabled,
+        aiDays,
+        notifEnabled,
+        notifDays,
+        customApiKey
+      });
       closeModal();
-      showToast(`Guru PRO untuk ${guruUser.namaLengkap} berhasil diaktifkan!`, "success");
+      showToast(`Masa aktif PRO untuk ${guruUser.namaLengkap} berhasil disimpan!`, "success");
     };
   }
 
@@ -493,7 +612,7 @@
 
           ${hasNotif ? `
             <div class="alert-box alert-success" style="font-size:12px;">
-              ✅ Paket <b>PRO Notifikasi Siswa</b> Anda saat ini AKTIF (${esc(formatProRemaining(state.user.proExpiresAt))}). Anda dapat menambah Paket AI atau Bundel!
+              ✅ Paket <b>PRO Notifikasi Siswa</b> Anda saat ini AKTIF (${esc(getGuruProFeatureInfo(state.user, "notif").label)}). Anda dapat menambah Paket AI atau Bundel!
             </div>
           ` : ""}
 
@@ -554,6 +673,8 @@
 
     // HALAMAN KHUSUS AI GURU PRO YANG LUAS (BUKAN POPUP!)
     const isChat = state.aiTab === "chat";
+    const aiInfo = getGuruProFeatureInfo(state.user, "ai");
+    const notifInfo = getGuruProFeatureInfo(state.user, "notif");
     container.innerHTML = `
       <div class="ai-fullpage-wrap">
         <div class="card" style="margin-bottom:10px;">
@@ -561,8 +682,11 @@
             <div>
               <h3 class="card-title">✨ Studio AI Guru PRO</h3>
               <div style="font-size:11.5px;color:var(--emerald);font-weight:700;">
-                👑 Aktif s/d ${formatShortDate(state.user.proExpiresAt)} (${esc(formatProRemaining(state.user.proExpiresAt))})
+                👑 AI: ${aiInfo.forever ? "♾️ Selamanya" : `s/d ${formatShortDate(aiInfo.expiresAt)} (${esc(aiInfo.label)})`}
                 · ${usingPersonalKey ? "🔑 API Key Khusus" : "🌐 API Key Global"}
+              </div>
+              <div style="font-size:11px;color:var(--text-muted);margin-top:2px;">
+                🔔 Notif Siswa: <b>${notifInfo.active ? (notifInfo.forever ? "♾️ Selamanya" : `Aktif (${esc(notifInfo.label)})`) : "Tidak Aktif"}</b>
               </div>
             </div>
             <button type="button" class="btn btn-xs btn-outline" id="ai-page-back">← Beranda</button>
@@ -583,9 +707,10 @@
         ${isChat ? `
           <div class="card" style="flex:1;display:flex;flex-direction:column;">
             <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;">
-              <button type="button" class="demo-chip" data-ai-tpl="Buatkan materi pelajaran Matematika kelas 8 tentang Teorema Pythagoras yang jelas beserta contoh soal.">📘 Buat Materi</button>
-              <button type="button" class="demo-chip" data-ai-tpl="Buatkan 10 soal pilihan ganda IPA kelas 7 beserta pilihan A B C D dan Kunci jawaban siap copy-paste.">📝 10 Soal PG</button>
-              <button type="button" class="demo-chip" data-ai-tpl="Buatkan RPP singkat 1 pertemuan tentang Teks Eksplanasi kelas 8.">📋 Buat RPP</button>
+              <button type="button" class="demo-chip" data-ai-tpl="Buatkan materi pelajaran Matematika MTs kelas 8 tentang Teorema Pythagoras yang jelas untuk siswa MTs beserta contoh soal.">📘 Materi MTs</button>
+              <button type="button" class="demo-chip" data-ai-tpl="Buatkan materi pelajaran Fikih MTs kelas 7 tentang Thaharah (Bersuci) yang mudah dipahami siswa MTs beserta contoh sehari-hari.">🕌 Materi Fikih/PAI</button>
+              <button type="button" class="demo-chip" data-ai-tpl="Buatkan 10 soal pilihan ganda IPA MTs kelas 7 beserta pilihan A B C D dan Kunci jawaban siap copy-paste.">📝 10 Soal PG MTs</button>
+              <button type="button" class="demo-chip" data-ai-tpl="Buatkan Modul Ajar atau RPP singkat 1 pertemuan untuk siswa MTs kelas 8 mata pelajaran Sejarah Kebudayaan Islam (SKI).">📋 Modul Ajar MTs</button>
               ${state.aiChatMessages.length ? `<button type="button" class="demo-chip" id="btn-ai-clear" style="color:var(--danger);">🗑️ Bersihkan Chat</button>` : ""}
             </div>
 
@@ -1668,9 +1793,9 @@
       <header class="topbar">
         <div class="topbar-left">
           <div class="topbar-avatar" style="overflow:hidden;">${renderAvatarHtml(state.user.photoUrl, "👨‍🏫")}</div>
-          <div style="min-width:0;">
-            <div class="topbar-title">${esc(state.user.namaLengkap)} ${isPro ? "👑" : ""}</div>
-            <div class="topbar-sub">Guru · NISP ${esc(state.user.nisp)} · Wali Kelas ${esc(state.user.waliKelas || "-")}</div>
+          <div style="min-width:0;flex:1;">
+            <div class="topbar-title">${renderGuruNameWithBadges(state.user, { size: "sm" })}</div>
+            <div class="topbar-sub">Guru MTs · NISP ${esc(state.user.nisp)} · Wali ${esc(state.user.waliKelas || "-")}</div>
           </div>
         </div>
         <div class="topbar-actions">
@@ -1858,6 +1983,9 @@
           <button type="button" class="btn btn-primary" id="qa-new-mat">📘 + Buat Materi</button>
           <button type="button" class="btn btn-purple" id="qa-new-quiz">📝 + Buat Soal</button>
         </div>
+        <button type="button" class="btn btn-success btn-block" id="qa-my-students" style="margin-top:8px;">
+          👥 Daftar Siswa &amp; Nilai Per Kelas Saya
+        </button>
       </div>
 
       <div class="section-title">
@@ -1898,6 +2026,14 @@
       state.quizStep = "pick_subject";
       renderGuruShell();
     };
+    const myStuBtn = document.getElementById("qa-my-students");
+    if (myStuBtn) {
+      myStuBtn.onclick = () => {
+        state.tab = "monitor";
+        state.monitorSubTab = "students";
+        renderGuruShell();
+      };
+    }
     document.getElementById("qa-open-monitor").onclick = () => {
       state.tab = "monitor";
       renderGuruShell();
@@ -2861,6 +2997,263 @@
     return updated;
   }
 
+  function getGuruTaughtClasses(guruUser) {
+    const set = new Set();
+    if (guruUser && guruUser.waliKelas && guruUser.waliKelas.trim()) {
+      set.add(guruUser.waliKelas.trim().toUpperCase());
+    }
+    if (guruUser && Array.isArray(guruUser.teachingClasses)) {
+      guruUser.teachingClasses.forEach((c) => {
+        if (c && String(c).trim()) set.add(String(c).trim().toUpperCase());
+      });
+    }
+    // Otomatis deteksi kelas yang diajar dari materi & soal yang dibuat guru ini
+    state.materials.filter((m) => m.teacherId === guruUser.id && m.targetClass).forEach((m) => {
+      set.add(String(m.targetClass).trim().toUpperCase());
+    });
+    state.quizzes.filter((q) => q.teacherId === guruUser.id && q.targetClass).forEach((q) => {
+      set.add(String(q.targetClass).trim().toUpperCase());
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b, "id", { numeric: true }));
+  }
+
+  function openManageTeachingClassesModal() {
+    const u = state.user;
+    const wali = (u.waliKelas || "").trim().toUpperCase();
+    const curExtra = new Set((Array.isArray(u.teachingClasses) ? u.teachingClasses : []).map((c) => String(c).trim().toUpperCase()));
+    const allMtsClasses = Array.from(new Set([
+      "7A", "7B", "7C", "7D", "8A", "8B", "8C", "8D", "9A", "9B", "9C", "9D",
+      ...state.classes,
+      ...getGuruTaughtClasses(u)
+    ])).sort((a, b) => a.localeCompare(b, "id", { numeric: true }));
+
+    openModal(`
+      <div class="card-header">
+        <h3 class="card-title">🏫 Kelola Kelas yang Anda Ajar (MTs)</h3>
+        <button type="button" class="btn btn-xs btn-outline" id="mtc-close">✕</button>
+      </div>
+      <div class="alert-box alert-info" style="font-size:12px;padding:8px 10px;">
+        Wali Kelas Anda: <b>${esc(wali || "-")}</b> (otomatis selalu tampil). Centang kelas MTs lain tempat Anda mengajar agar daftar siswa &amp; nilainya tampil:
+      </div>
+      <form id="mtc-form">
+        <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-bottom:10px;">
+          ${allMtsClasses.map((cls) => {
+            const isWali = cls === wali;
+            const checked = isWali || curExtra.has(cls);
+            return `
+              <label style="display:flex;align-items:center;gap:6px;padding:7px 8px;border:1px solid ${checked ? "#93C5FD" : "#E2E8F0"};background:${checked ? "#EFF6FF" : "#fff"};border-radius:9px;font-size:12px;font-weight:700;cursor:pointer;">
+                <input type="checkbox" class="mtc-chk" value="${esc(cls)}" ${checked ? "checked" : ""} ${isWali ? "disabled" : ""} />
+                <span>${esc(cls)}${isWali ? " ⭐" : ""}</span>
+              </label>
+            `;
+          }).join("")}
+        </div>
+        <div class="form-group">
+          <label class="form-label">Tambah Kelas Custom Lainnya (pisahkan koma, opsional)</label>
+          <input type="text" class="form-control" id="mtc-custom" placeholder="Contoh: 7E, 8E" />
+        </div>
+        <button type="submit" class="btn btn-primary btn-block">💾 Simpan Daftar Kelas Mengajar</button>
+      </form>
+    `);
+
+    document.getElementById("mtc-close").onclick = closeModal;
+    document.getElementById("mtc-form").onsubmit = async (ev) => {
+      ev.preventDefault();
+      const picked = new Set();
+      modalSheet.querySelectorAll(".mtc-chk:checked").forEach((el) => picked.add(el.value.trim().toUpperCase()));
+      const customRaw = (document.getElementById("mtc-custom").value || "").split(",");
+      customRaw.forEach((c) => { if (c.trim()) picked.add(c.trim().toUpperCase()); });
+      const teachingClasses = Array.from(picked).sort((a, b) => a.localeCompare(b, "id", { numeric: true }));
+      await DB.updateDoc("users", u.id, { teachingClasses });
+      state.user = { ...state.user, teachingClasses };
+      sessionStorage.setItem(SESSION_KEY, JSON.stringify(state.user));
+      if (window.self === window.top) localStorage.setItem(SESSION_KEY, JSON.stringify(state.user));
+      closeModal();
+      showToast("Daftar kelas mengajar berhasil diperbarui!", "success");
+      render();
+    };
+  }
+
+  function renderGuruStudentsView(body) {
+    const u = state.user;
+    const waliCls = (u.waliKelas || "").trim().toUpperCase();
+    const taughtClasses = getGuruTaughtClasses(u);
+
+    if (!taughtClasses.length) {
+      body.innerHTML = `
+        <div class="card empty-state">
+          <div class="es-ico">👥</div>
+          <div style="margin-bottom:10px;">Anda belum memiliki kelas wali maupun kelas mengajar.</div>
+          <button type="button" class="btn btn-sm btn-primary" id="btn-stu-manage-cls">⚙️ Pilih Kelas yang Diajar</button>
+        </div>
+      `;
+      document.getElementById("btn-stu-manage-cls").onclick = openManageTeachingClassesModal;
+      return;
+    }
+
+    if (!state.selectedStudentClassFilter || (state.selectedStudentClassFilter !== "ALL" && !taughtClasses.includes(state.selectedStudentClassFilter))) {
+      state.selectedStudentClassFilter = taughtClasses.length > 1 ? "ALL" : taughtClasses[0];
+    }
+    const selClass = state.selectedStudentClassFilter;
+    const selSubject = state.selectedStudentSubjectFilter || "ALL";
+    const searchQ = (state.studentSearchQuery || "").trim().toLowerCase();
+
+    const classesToRender = selClass === "ALL" ? taughtClasses : [selClass];
+
+    // Kumpulkan semua mapel yang punya soal di kelas-kelas guru ini
+    const relevantQuizzes = state.quizzes.filter((q) => taughtClasses.includes((q.targetClass || "").toUpperCase()));
+    const availableSubjects = Array.from(new Set(relevantQuizzes.map((q) => q.subjectName).filter(Boolean))).sort();
+
+    // Index soal berdasarkan ID untuk akses cepat mapel & judul
+    const quizMap = new Map();
+    state.quizzes.forEach((q) => quizMap.set(q.id, q));
+
+    const countByClass = (cls) => state.users.filter((x) => x.role === "siswa" && (x.kelas || "").toUpperCase() === cls && x.approvalStatus !== "rejected").length;
+
+    body.innerHTML = `
+      <div class="card" style="padding:12px;">
+        <div class="card-header" style="margin-bottom:8px;">
+          <div>
+            <h4 class="card-title">👥 Daftar Siswa MTs &amp; Nilai</h4>
+            <div style="font-size:11.5px;color:var(--text-muted);">
+              Menampilkan kelas wali (${esc(waliCls || "-")}) &amp; kelas yang Anda ajar (${taughtClasses.length} kelas).
+            </div>
+          </div>
+          <button type="button" class="btn btn-xs btn-soft" id="btn-stu-manage-cls">⚙️ Kelas Ajar</button>
+        </div>
+
+        <div class="student-class-tabs">
+          ${taughtClasses.length > 1 ? `
+            <button type="button" class="student-class-chip ${selClass === "ALL" ? "active" : ""}" data-stu-cls="ALL">
+              📚 Semua (${taughtClasses.length} Kelas)
+            </button>
+          ` : ""}
+          ${taughtClasses.map((cls) => `
+            <button type="button" class="student-class-chip ${selClass === cls ? "active" : ""}" data-stu-cls="${esc(cls)}">
+              ${cls === waliCls ? "⭐ " : ""}Kelas ${esc(cls)} (${countByClass(cls)})
+            </button>
+          `).join("")}
+        </div>
+
+        <div class="form-row" style="margin-bottom:0;">
+          <div class="form-group" style="margin-bottom:0;">
+            <select class="form-control" id="stu-subj-filter" style="padding:7px 9px;font-size:12px;">
+              <option value="ALL" ${selSubject === "ALL" ? "selected" : ""}>📘 Semua Mata Pelajaran</option>
+              ${availableSubjects.map((s) => `<option value="${esc(s)}" ${selSubject === s ? "selected" : ""}>${esc(s)}</option>`).join("")}
+            </select>
+          </div>
+          <div class="form-group" style="margin-bottom:0;">
+            <input type="text" class="form-control" id="stu-search-inp" value="${esc(state.studentSearchQuery || "")}" placeholder="🔍 Cari nama / NISN..." style="padding:7px 9px;font-size:12px;" />
+          </div>
+        </div>
+      </div>
+
+      ${classesToRender.map((cls) => {
+        const clsStudents = state.users
+          .filter((s) => s.role === "siswa" && (s.kelas || "").toUpperCase() === cls && s.approvalStatus !== "rejected")
+          .filter((s) => !searchQ || (s.namaLengkap || "").toLowerCase().includes(searchQ) || (s.nisn || "").toLowerCase().includes(searchQ))
+          .sort((a, b) => (a.namaLengkap || "").localeCompare(b.namaLengkap || "", "id"));
+
+        return `
+          <div class="section-title" style="margin-top:10px;">
+            <span>${cls === waliCls ? "⭐ " : "🏫 "}Kelas ${esc(cls)} ${cls === waliCls ? "(Wali Kelas Anda)" : "(Kelas Mengajar)"}</span>
+            <span class="pill pill-blue">${clsStudents.length} Siswa</span>
+          </div>
+          ${clsStudents.length === 0 ? `
+            <div class="card empty-state" style="padding:14px;">Belum ada siswa terdaftar di Kelas ${esc(cls)}${searchQ ? ` yang cocok dengan "${esc(searchQ)}"` : ""}.</div>
+          ` : clsStudents.map((stu) => {
+            // Ambil seluruh submission milik siswa ini
+            let subs = state.quizSubmissions.filter((sub) => sub.studentId === stu.id && sub.score !== null && sub.score !== undefined);
+            if (selSubject !== "ALL") {
+              subs = subs.filter((sub) => {
+                const qObj = quizMap.get(sub.quizId);
+                const subj = sub.subjectName || (qObj && qObj.subjectName) || "";
+                return subj === selSubject;
+              });
+            }
+
+            // Kelompokkan nilai per Mata Pelajaran
+            const bySubj = new Map();
+            subs.forEach((sub) => {
+              const qObj = quizMap.get(sub.quizId);
+              const subjName = sub.subjectName || (qObj && qObj.subjectName) || "Umum";
+              if (!bySubj.has(subjName)) bySubj.set(subjName, []);
+              bySubj.get(subjName).push({
+                title: sub.quizTitle || (qObj && qObj.title) || "Tugas",
+                score: Number(sub.score) || 0,
+                status: sub.status
+              });
+            });
+
+            const allScores = subs.map((s) => Number(s.score) || 0);
+            const avg = allScores.length ? Math.round(allScores.reduce((a, b) => a + b, 0) / allScores.length) : null;
+            const avgPillCls = avg === null ? "pill-gray" : (avg >= 75 ? "pill-green" : (avg >= 55 ? "pill-amber" : "pill-red"));
+
+            return `
+              <div class="student-grade-card">
+                <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px;">
+                  <div class="topbar-avatar" style="width:38px;height:38px;overflow:hidden;background:#EFF6FF;color:#1D4ED8;">
+                    ${renderAvatarHtml(stu.photoUrl, "🎒")}
+                  </div>
+                  <div style="flex:1;min-width:0;">
+                    <div style="font-weight:800;font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(stu.namaLengkap)}</div>
+                    <div style="font-size:11.5px;color:var(--text-muted);">NISN: ${esc(stu.nisn || "-")} · Kelas ${esc(stu.kelas)}</div>
+                  </div>
+                  <span class="pill ${avgPillCls}">${avg !== null ? `Rata-rata: ${avg}` : "Belum ada nilai"}</span>
+                </div>
+
+                ${bySubj.size === 0 ? `
+                  <div style="font-size:11.5px;color:var(--text-muted);font-style:italic;">Belum ada nilai soal${selSubject !== "ALL" ? ` pada mapel ${esc(selSubject)}` : ""}.</div>
+                ` : `
+                  <div style="display:flex;flex-wrap:wrap;gap:6px;">
+                    ${Array.from(bySubj.entries()).map(([subjName, list]) => {
+                      const sAvg = Math.round(list.reduce((a, b) => a + b.score, 0) / list.length);
+                      const clsTone = sAvg >= 75 ? "good" : (sAvg >= 55 ? "mid" : "low");
+                      return `
+                        <span class="subject-score-pill ${clsTone}" title="${esc(list.map((x) => `${x.title}: ${x.score}`).join(", "))}">
+                          <span>📘 ${esc(subjName)}:</span>
+                          <b>${sAvg}</b>
+                          <span style="opacity:0.75;font-weight:600;">(${list.length} tugas)</span>
+                        </span>
+                      `;
+                    }).join("")}
+                  </div>
+                `}
+              </div>
+            `;
+          }).join("")}
+        `;
+      }).join("")}
+    `;
+
+    document.getElementById("btn-stu-manage-cls").onclick = openManageTeachingClassesModal;
+    body.querySelectorAll("[data-stu-cls]").forEach((btn) => {
+      btn.onclick = () => {
+        state.selectedStudentClassFilter = btn.dataset.stuCls;
+        renderGuruStudentsView(body);
+      };
+    });
+    const subjSel = document.getElementById("stu-subj-filter");
+    if (subjSel) {
+      subjSel.onchange = () => {
+        state.selectedStudentSubjectFilter = subjSel.value;
+        renderGuruStudentsView(body);
+      };
+    }
+    const searchInp = document.getElementById("stu-search-inp");
+    if (searchInp) {
+      searchInp.oninput = () => {
+        state.studentSearchQuery = searchInp.value;
+        renderGuruStudentsView(body);
+        const refocus = document.getElementById("stu-search-inp");
+        if (refocus) {
+          refocus.focus();
+          refocus.setSelectionRange(refocus.value.length, refocus.value.length);
+        }
+      };
+    }
+  }
+
   // ================= GURU: TAB PANTAU REAL-TIME =================
 
   function renderGuruMonitor(container) {
@@ -2869,18 +3262,24 @@
 
     container.innerHTML = `
       <div class="subtabs">
+        <button type="button" class="subtab-btn ${state.monitorSubTab === "students" ? "active" : ""}" id="mon-tab-students">👥 Siswa</button>
         <button type="button" class="subtab-btn ${state.monitorSubTab === "materials" ? "active" : ""}" id="mon-tab-mat">📘 Materi</button>
-        <button type="button" class="subtab-btn ${state.monitorSubTab === "quizzes" ? "active" : ""}" id="mon-tab-quiz">📝 Soal &amp; Nilai</button>
+        <button type="button" class="subtab-btn ${state.monitorSubTab === "quizzes" ? "active" : ""}" id="mon-tab-quiz">📝 Soal</button>
         <button type="button" class="subtab-btn ${state.monitorSubTab === "prestasi" ? "active" : ""}" id="mon-tab-prestasi">🏆 Prestasi</button>
       </div>
       <div id="monitor-body"></div>
     `;
 
+    document.getElementById("mon-tab-students").onclick = () => { state.monitorSubTab = "students"; renderGuruMonitor(container); };
     document.getElementById("mon-tab-mat").onclick = () => { state.monitorSubTab = "materials"; renderGuruMonitor(container); };
     document.getElementById("mon-tab-quiz").onclick = () => { state.monitorSubTab = "quizzes"; renderGuruMonitor(container); };
     document.getElementById("mon-tab-prestasi").onclick = () => { state.monitorSubTab = "prestasi"; renderGuruMonitor(container); };
 
     const body = document.getElementById("monitor-body");
+    if (state.monitorSubTab === "students") {
+      renderGuruStudentsView(body);
+      return;
+    }
     if (state.monitorSubTab === "prestasi") {
       const targetCls = state.selectedPrestasiClass || state.user.waliKelas || state.classes[0] || "8A";
       renderPrestasiView(body, targetCls, true);
@@ -3990,7 +4389,7 @@
             <button type="button" class="profile-cam-btn" id="btn-pick-photo" title="Ganti Foto Profil">📷</button>
           </div>
           <input type="file" accept="image/*" id="profile-photo-input" class="hidden" />
-          <h3 style="margin:0;">${esc(u.namaLengkap)}</h3>
+          <h3 style="margin:0;max-width:100%;">${isGuru ? renderGuruNameWithBadges(u, { size: "lg", centered: true }) : esc(u.namaLengkap)}</h3>
           <div style="display:flex;justify-content:center;gap:6px;margin-top:6px;flex-wrap:wrap;">
             <span class="pill pill-blue">${isGuru ? "Akun Guru" : "Akun Siswa"}</span>
             <button type="button" class="btn btn-xs btn-soft" id="btn-change-photo-txt">📷 ${u.photoUrl ? "Ganti Foto" : "Pasang Foto Profil"}</button>
@@ -4004,10 +4403,14 @@
         <div class="track-row"><span class="track-sub">Alamat</span><b style="text-align:right;max-width:60%;">${esc(u.alamat || "-")}</b></div>
         <div class="track-row"><span class="track-sub">${isGuru ? "Wali Kelas" : "Kelas"}</span><b>${esc(isGuru ? u.waliKelas : u.kelas)}</b></div>
         <div class="track-row"><span class="track-sub">No. HP</span><b>${esc(u.noHp || "-")}</b></div>
-        ${isGuru && isGuruProActive(u) ? `
-          <div class="track-row"><span class="track-sub">Status PRO</span><span class="pill pill-amber">👑 AKTIF (${esc(formatProRemaining(u.proExpiresAt))})</span></div>
-          <div class="track-row"><span class="track-sub">Masa Aktif PRO</span><b style="font-size:12px;">${formatShortDate(u.proStartedAt)} – ${formatShortDate(u.proExpiresAt)}</b></div>
-        ` : ""}
+        ${isGuru && isGuruProActive(u) ? (() => {
+          const aiF = getGuruProFeatureInfo(u, "ai");
+          const nfF = getGuruProFeatureInfo(u, "notif");
+          return `
+            <div class="track-row"><span class="track-sub">✨ PRO AI</span><span class="pill ${aiF.active ? "pill-green" : "pill-gray"}">${aiF.active ? esc(aiF.label) : "Nonaktif"}</span></div>
+            <div class="track-row"><span class="track-sub">🔔 PRO Notif</span><span class="pill ${nfF.active ? "pill-purple" : "pill-gray"}">${nfF.active ? esc(nfF.label) : "Nonaktif"}</span></div>
+          `;
+        })() : ""}
         <div class="track-row"><span class="track-sub">Versi Aplikasi</span><b>v${esc(APP_INFO.version)}</b></div>
       </div>
 
@@ -4123,16 +4526,37 @@
         ` : ""}
         <div class="form-group">
           <label class="form-label">Status Akun &amp; Hak Akses</label>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
             <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;font-weight:700;background:#FEF2F2;padding:7px 10px;border-radius:8px;cursor:pointer;">
               <input type="checkbox" id="dud-suspended" ${user.suspended ? "checked" : ""} /> 🚫 Suspend Akun Ini
             </label>
-            ${isGuru ? `
-              <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;font-weight:700;background:#FEF3C7;padding:7px 10px;border-radius:8px;cursor:pointer;">
-                <input type="checkbox" id="dud-ispro" ${user.isPro ? "checked" : ""} /> 👑 Aktifkan Guru PRO (AI)
-              </label>
-            ` : ""}
           </div>
+          ${isGuru ? (() => {
+            const aiF = getGuruProFeatureInfo(user, "ai");
+            const nfF = getGuruProFeatureInfo(user, "notif");
+            return `
+              <div style="border:1px solid #BFDBFE;background:#EFF6FF;border-radius:10px;padding:8px 10px;margin-bottom:8px;">
+                <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;font-weight:800;color:#1E3A8A;cursor:pointer;margin-bottom:6px;">
+                  <input type="checkbox" id="dud-ai-en" ${aiF.active ? "checked" : ""} /> ✨ Aktifkan PRO AI (Chat &amp; TTS)
+                </label>
+                <div style="display:flex;align-items:center;gap:6px;">
+                  <span style="font-size:11.5px;font-weight:700;color:#334155;">Masa Aktif (Hari):</span>
+                  <input type="number" class="form-control" id="dud-ai-days" value="${aiF.days}" min="1" max="9999" style="max-width:110px;padding:5px 8px;font-size:12.5px;" />
+                  <span style="font-size:11px;color:var(--text-muted);">9999 = Selamanya</span>
+                </div>
+              </div>
+              <div style="border:1px solid #DDD6FE;background:#F5F3FF;border-radius:10px;padding:8px 10px;">
+                <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;font-weight:800;color:#5B21B6;cursor:pointer;margin-bottom:6px;">
+                  <input type="checkbox" id="dud-notif-en" ${nfF.active ? "checked" : ""} /> 🔔 Aktifkan PRO Notifikasi Siswa
+                </label>
+                <div style="display:flex;align-items:center;gap:6px;">
+                  <span style="font-size:11.5px;font-weight:700;color:#334155;">Masa Aktif (Hari):</span>
+                  <input type="number" class="form-control" id="dud-notif-days" value="${nfF.days}" min="1" max="9999" style="max-width:110px;padding:5px 8px;font-size:12.5px;" />
+                  <span style="font-size:11px;color:var(--text-muted);">9999 = Selamanya</span>
+                </div>
+              </div>
+            `;
+          })() : ""}
         </div>
         <div class="btn-row">
           <button type="submit" class="btn btn-primary">💾 Simpan Perubahan</button>
@@ -4161,30 +4585,36 @@
         patch.waliKelas = document.getElementById("dud-kelas").value.trim().toUpperCase();
         const keyEl = document.getElementById("dud-apikey");
         if (keyEl) patch.customApiKey = keyEl.value.trim();
-        const proChk = document.getElementById("dud-ispro");
-        if (proChk) {
-          const wantPro = !!proChk.checked;
-          if (wantPro && !user.isPro) {
-            patch.isPro = true;
-            patch.proRequested = false;
-            patch.proStatus = "active";
-            patch.proStartedAt = DB.nowISO();
-            patch.proExpiresAt = new Date(DB.nowMs() + 30 * 86400 * 1000).toISOString();
-            patch.proDurationLabel = "30 Hari (1 Bulan)";
-          } else if (!wantPro && user.isPro) {
-            patch.isPro = false;
-            patch.proStatus = "stopped_manual";
-            patch.proStoppedAt = DB.nowISO();
-            patch.proStopReason = "Dihentikan manual oleh Developer";
+        await DB.updateDoc("users", user.id, patch);
+        const aiEnEl = document.getElementById("dud-ai-en");
+        const notifEnEl = document.getElementById("dud-notif-en");
+        if (aiEnEl && notifEnEl) {
+          const aiDays = parseInt(document.getElementById("dud-ai-days").value, 10) || 30;
+          const notifDays = parseInt(document.getElementById("dud-notif-days").value, 10) || 30;
+          const prevAi = getGuruProFeatureInfo(user, "ai");
+          const prevNf = getGuruProFeatureInfo(user, "notif");
+          const changedPro =
+            (!!aiEnEl.checked !== prevAi.active) ||
+            (aiDays !== prevAi.days) ||
+            (!!notifEnEl.checked !== prevNf.active) ||
+            (notifDays !== prevNf.days);
+          if (changedPro) {
+            await DB.saveGuruProFeatures(user.id, {
+              aiEnabled: !!aiEnEl.checked,
+              aiDays,
+              notifEnabled: !!notifEnEl.checked,
+              notifDays,
+              customApiKey: keyEl ? keyEl.value.trim() : null
+            });
           }
         }
       } else {
         patch.kelas = document.getElementById("dud-kelas").value.trim().toUpperCase();
+        await DB.updateDoc("users", user.id, patch);
       }
 
-      await DB.updateDoc("users", user.id, patch);
       closeModal();
-      showToast("Biodata, status & hak akses berhasil diperbarui!", "success");
+      showToast("Biodata, status & masa aktif PRO berhasil diperbarui!", "success");
     };
     document.getElementById("dud-delete").onclick = () => {
       showConfirmModal(`Hapus akun "${user.namaLengkap}" secara permanen?`, async () => {
@@ -4676,31 +5106,39 @@
           ${allGurusProView.length === 0 ? `<div class="empty-state" style="padding:16px;">Belum ada guru yang berlangganan atau mengajukan PRO.</div>` :
             allGurusProView.map((g) => {
               const active = isGuruProActive(g);
+              const aiF = getGuruProFeatureInfo(g, "ai");
+              const nfF = getGuruProFeatureInfo(g, "notif");
               const badge = active
-                ? `<span class="pill pill-green">👑 AKTIF · ${esc(formatProRemaining(g.proExpiresAt))}</span>`
+                ? `<span class="pill pill-green">👑 AKTIF</span>`
                 : (g.proRequested
-                  ? `<span class="pill pill-amber">📩 Mengajukan PRO</span>`
+                  ? `<span class="pill pill-amber">📩 Mengajukan ${esc((g.proRequestedPlan || "PRO").toUpperCase())}</span>`
                   : (g.proStatus === "stopped_manual"
-                    ? `<span class="pill pill-red">⏹️ Dihentikan Manual</span>`
+                    ? `<span class="pill pill-red">⏹️ Dinonaktifkan</span>`
                     : `<span class="pill pill-gray">⌛ Masa Aktif Habis</span>`));
               return `
                 <div class="item-card" style="padding:11px;margin-bottom:8px;">
                   <div class="item-meta">
                     ${badge}
-                    <span class="pill pill-purple">${g.proPlan === "notif" ? "🔔 PRO Notif" : (g.proPlan === "ai" ? "✨ PRO AI" : "🔥 Bundel AI+Notif")}</span>
                     <span class="pill ${g.customApiKey ? "pill-green" : "pill-gray"}">${g.customApiKey ? "🔑 API Key Khusus" : "🌐 API Key Global"}</span>
                   </div>
-                  <div style="font-weight:800;font-size:13.5px;">👨‍🏫 ${esc(g.namaLengkap)} <span style="font-weight:500;color:var(--text-muted);">(NISP ${esc(g.nisp)})</span></div>
-                  <div style="font-size:11.5px;color:#334155;margin:4px 0 8px;">
-                    📅 <b>Mulai:</b> ${formatDateTime(g.proStartedAt)}<br/>
-                    ⏳ <b>Berakhir:</b> ${formatDateTime(g.proExpiresAt)}
-                    ${g.proStoppedAt ? `<br/>⏹️ <b>Dihentikan pada:</b> ${formatDateTime(g.proStoppedAt)} (${esc(g.proStopReason || "-")})` : ""}
+                  <div style="font-weight:800;font-size:13.5px;display:flex;align-items:center;gap:4px;min-width:0;">
+                    <span style="flex-shrink:0;">👨‍🏫</span>
+                    ${renderGuruNameWithBadges(g, { size: "sm" })}
+                    <span style="font-weight:500;color:var(--text-muted);flex-shrink:0;font-size:11.5px;">(${esc(g.nisp)})</span>
+                  </div>
+                  <div style="font-size:11.5px;color:#334155;margin:6px 0 8px;display:flex;flex-direction:column;gap:4px;">
+                    <div style="background:#EFF6FF;padding:5px 8px;border-radius:8px;">
+                      ✨ <b>PRO AI:</b> ${aiF.active ? `<span style="color:#059669;font-weight:800;">AKTIF</span> (${esc(aiF.label)}${!aiF.forever && aiF.expiresAt ? ` · s/d ${formatShortDate(aiF.expiresAt)}` : ""})` : `<span style="color:#64748B;">Tidak Aktif</span>`}
+                    </div>
+                    <div style="background:#F5F3FF;padding:5px 8px;border-radius:8px;">
+                      🔔 <b>PRO Notif:</b> ${nfF.active ? `<span style="color:#6D28D9;font-weight:800;">AKTIF</span> (${esc(nfF.label)}${!nfF.forever && nfF.expiresAt ? ` · s/d ${formatShortDate(nfF.expiresAt)}` : ""})` : `<span style="color:#64748B;">Tidak Aktif</span>`}
+                    </div>
                   </div>
                   <div class="btn-row">
                     <button type="button" class="btn btn-xs btn-warning" data-manage-pro-act="${g.id}">
-                      ${active ? "➕ Perpanjang" : "👑 Aktifkan PRO"}
+                      ⚙️ Atur Masa Aktif (AI &amp; Notif)
                     </button>
-                    ${active ? `<button type="button" class="btn btn-xs btn-danger" data-manage-pro-stop="${g.id}">⏹️ Stop Manual</button>` : ""}
+                    ${active ? `<button type="button" class="btn btn-xs btn-danger" data-manage-pro-stop="${g.id}">⏹️ Stop Semua</button>` : ""}
                   </div>
                 </div>
               `;

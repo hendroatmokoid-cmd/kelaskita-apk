@@ -1689,6 +1689,146 @@ textarea.form-control { resize: vertical; min-height: 70px; }
   color: var(--primary);
 }
 
+/* ================= BADGE CENTANG BIRU WHATSAPP & TEKS PRO MEWAH ================= */
+.topbar-left {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.topbar-actions {
+  flex-shrink: 0;
+}
+.name-with-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  min-width: 0;
+  vertical-align: middle;
+}
+.name-with-badges.centered {
+  justify-content: center;
+  display: flex;
+  margin: 0 auto;
+  padding: 0 8px;
+}
+.name-ellipsis {
+  display: inline-block;
+  min-width: 0;
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.guru-badges-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.wa-verified-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 17px;
+  height: 17px;
+  flex-shrink: 0;
+  filter: drop-shadow(0 1px 2px rgba(29, 155, 240, 0.45));
+}
+.wa-verified-badge.lg {
+  width: 20px;
+  height: 20px;
+}
+.pro-premium-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1.5px 6px;
+  border-radius: 6px;
+  font-size: 9.5px;
+  font-weight: 900;
+  letter-spacing: 0.9px;
+  line-height: 1.25;
+  color: #451A03;
+  background: linear-gradient(135deg, #FEF08A 0%, #F59E0B 48%, #FDE047 100%);
+  border: 1px solid rgba(255, 255, 255, 0.85);
+  box-shadow: 0 2px 7px rgba(245, 158, 11, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.75);
+  text-transform: uppercase;
+  flex-shrink: 0;
+  position: relative;
+  overflow: hidden;
+}
+.pro-premium-badge.lg {
+  padding: 2px 8px;
+  font-size: 10.5px;
+  border-radius: 7px;
+}
+.pro-premium-badge::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: -100%;
+  width: 60%;
+  height: 100%;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.75), transparent);
+  animation: proShine 3.2s infinite;
+}
+@keyframes proShine {
+  0%, 72% { left: -100%; }
+  100% { left: 160%; }
+}
+
+/* ================= DAFTAR SISWA PER KELAS UNTUK GURU ================= */
+.student-class-tabs {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding-bottom: 6px;
+  margin-bottom: 10px;
+  scrollbar-width: none;
+}
+.student-class-tabs::-webkit-scrollbar { display: none; }
+.student-class-chip {
+  flex-shrink: 0;
+  border: 1.5px solid #CBD5E1;
+  background: #fff;
+  color: #334155;
+  padding: 6px 12px;
+  border-radius: 99px;
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+.student-class-chip.active {
+  background: var(--primary);
+  color: #fff;
+  border-color: var(--primary);
+  box-shadow: 0 3px 10px rgba(29, 78, 216, 0.25);
+}
+.student-grade-card {
+  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: 13px;
+  padding: 11px 12px;
+  margin-bottom: 9px;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.04);
+}
+.subject-score-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  font-size: 11px;
+  font-weight: 700;
+  background: #F1F5F9;
+  color: #1E293B;
+  border: 1px solid #E2E8F0;
+}
+.subject-score-pill.good { background: #ECFDF5; border-color: #A7F3D0; color: #065F46; }
+.subject-score-pill.mid { background: #FFFBEB; border-color: #FDE68A; color: #92400E; }
+.subject-score-pill.low { background: #FEF2F2; border-color: #FECACA; color: #991B1B; }
+
 
 
 
