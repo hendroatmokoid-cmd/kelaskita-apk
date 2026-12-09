@@ -616,6 +616,76 @@
       return true;
     }
 
+    async activateGuruPro(guruId, { durationDays = 30, customEndIso = null, durationLabel = "30 Hari" } = {}) {
+      const nowMs = this.nowMs();
+      const startIso = new Date(nowMs).toISOString();
+      const endIso = customEndIso
+        ? new Date(customEndIso).toISOString()
+        : new Date(nowMs + (Number(durationDays) || 30) * 86400 * 1000).toISOString();
+
+      await this.updateDoc("users", guruId, {
+        isPro: true,
+        proRequested: false,
+        proStatus: "active",
+        proStartedAt: startIso,
+        proExpiresAt: endIso,
+        proDurationLabel: durationLabel,
+        proStoppedAt: null,
+        proStopReason: ""
+      });
+
+      await this.sendClassNotification({
+        targetClass: null,
+        targetUserId: guruId,
+        type: "pro_status",
+        title: "👑 Akun Guru PRO Anda Aktif!",
+        body: `Selamat! Fitur AI Chat & TTS aktif mulai ${new Date(startIso).toLocaleDateString("id-ID")} sampai ${new Date(endIso).toLocaleDateString("id-ID")}.`,
+        refId: guruId,
+        senderName: "Developer KelasKita"
+      });
+      return { startIso, endIso };
+    }
+
+    async stopGuruPro(guruId, reason = "Dihentikan manual oleh Developer", isAutoExpired = false) {
+      const nowIso = this.nowISO();
+      await this.updateDoc("users", guruId, {
+        isPro: false,
+        proRequested: false,
+        proStatus: isAutoExpired ? "expired" : "stopped_manual",
+        proStoppedAt: nowIso,
+        proStopReason: reason
+      });
+
+      await this.sendClassNotification({
+        targetClass: null,
+        targetUserId: guruId,
+        type: "warning",
+        title: isAutoExpired ? "⌛ Masa Aktif Guru PRO Berakhir" : "⏹️ Langganan Guru PRO Dihentikan",
+        body: isAutoExpired
+          ? "Masa aktif Guru PRO Anda telah berakhir otomatis. Silakan ajukan perpanjangan untuk memakai AI Chat & TTS kembali."
+          : `Akses Guru PRO Anda telah dihentikan oleh Developer (${reason}).`,
+        refId: guruId,
+        senderName: "Developer KelasKita"
+      });
+      return true;
+    }
+
+    async enforceExpiredProSubscriptions(cachedUsers = null) {
+      const nowMs = this.nowMs();
+      const users = cachedUsers || await this.getAll("users");
+      let stoppedCount = 0;
+      for (const u of users) {
+        if (u.role === "guru" && u.isPro && u.proExpiresAt) {
+          const expMs = new Date(u.proExpiresAt).getTime();
+          if (!isNaN(expMs) && nowMs >= expMs) {
+            await this.stopGuruPro(u.id, "Masa aktif Pro berakhir otomatis", true);
+            stoppedCount++;
+          }
+        }
+      }
+      return stoppedCount;
+    }
+
     // ================= AUTENTIKASI (PERSETUJUAN DEVELOPER / GURU, TANPA OTP) =================
 
     async registerGuru(form) {
