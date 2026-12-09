@@ -316,6 +316,88 @@
     }, 4500);
   }
 
+  function isGuruProActive(user) {
+    if (!user || !user.isPro) return false;
+    if (!user.proExpiresAt) return true;
+    return DB.nowMs() < new Date(user.proExpiresAt).getTime();
+  }
+
+  function formatProRemaining(expiresIso) {
+    if (!expiresIso) return "Tanpa batas";
+    const diff = new Date(expiresIso).getTime() - DB.nowMs();
+    if (diff <= 0) return "Sudah Berakhir";
+    const days = Math.floor(diff / 86400000);
+    const hrs = Math.floor((diff % 86400000) / 3600000);
+    if (days > 0) return `Sisa ${days} hari ${hrs} jam`;
+    const mins = Math.floor((diff % 3600000) / 60000);
+    return `Sisa ${hrs} jam ${mins} menit`;
+  }
+
+  function openActivateProModal(guruUser) {
+    if (!guruUser) return;
+    const defEnd = new Date(DB.nowMs() + 30 * 86400 * 1000).toISOString().slice(0, 10);
+    openModal(`
+      <div class="card-header">
+        <h3 class="card-title">👑 Aktifkan / Perpanjang Guru PRO</h3>
+        <button type="button" class="btn btn-xs btn-outline" id="ap-close">✕</button>
+      </div>
+      <div class="alert-box alert-info" style="font-size:12px;padding:8px 10px;">
+        <div>
+          <b>Guru:</b> ${esc(guruUser.namaLengkap)} (NISP ${esc(guruUser.nisp)})<br/>
+          ${guruUser.proExpiresAt ? `<b>Masa Aktif Saat Ini:</b> s/d ${formatDateTime(guruUser.proExpiresAt)}` : "Belum pernah berlangganan Pro"}
+        </div>
+      </div>
+      <form id="activate-pro-form">
+        <div class="form-group">
+          <label class="form-label">Pilih Masa Aktif PRO *</label>
+          <select class="form-control" id="ap-duration">
+            <option value="7">7 Hari (Uji Coba)</option>
+            <option value="30" selected>30 Hari (1 Bulan)</option>
+            <option value="90">90 Hari (3 Bulan)</option>
+            <option value="180">180 Hari (6 Bulan)</option>
+            <option value="365">365 Hari (1 Tahun)</option>
+            <option value="custom">Pilih Tanggal Berakhir Custom</option>
+          </select>
+        </div>
+        <div class="form-group hidden" id="ap-custom-wrap">
+          <label class="form-label">Tanggal Berakhir (Pukul 23:59)</label>
+          <input type="date" class="form-control" id="ap-custom-date" value="${defEnd}" />
+        </div>
+        <div style="font-size:11.5px;color:var(--text-muted);margin-bottom:12px;">
+          • Mulai aktif otomatis terhitung <b>sekarang</b>.<br/>
+          • Sistem akan <b>otomatis menghentikan akses PRO</b> saat masa aktif berakhir, atau Anda bisa menghentikannya kapan saja secara manual.
+        </div>
+        <button type="submit" class="btn btn-warning btn-block">👑 Simpan &amp; Aktifkan Guru PRO</button>
+      </form>
+    `);
+
+    document.getElementById("ap-close").onclick = closeModal;
+    const durSel = document.getElementById("ap-duration");
+    const custWrap = document.getElementById("ap-custom-wrap");
+    durSel.onchange = () => custWrap.classList.toggle("hidden", durSel.value !== "custom");
+
+    document.getElementById("activate-pro-form").onsubmit = async (ev) => {
+      ev.preventDefault();
+      if (durSel.value === "custom") {
+        const dStr = document.getElementById("ap-custom-date").value;
+        if (!dStr) { showToast("Pilih tanggal berakhir!", "error"); return; }
+        await DB.activateGuruPro(guruUser.id, {
+          customEndIso: dStr + "T23:59:59",
+          durationLabel: "Custom s/d " + dStr
+        });
+      } else {
+        const days = parseInt(durSel.value, 10) || 30;
+        const labelMap = { 7: "7 Hari", 30: "30 Hari (1 Bulan)", 90: "90 Hari (3 Bulan)", 180: "180 Hari (6 Bulan)", 365: "365 Hari (1 Tahun)" };
+        await DB.activateGuruPro(guruUser.id, {
+          durationDays: days,
+          durationLabel: labelMap[days] || (days + " Hari")
+        });
+      }
+      closeModal();
+      showToast(`Guru PRO untuk ${guruUser.namaLengkap} berhasil diaktifkan!`, "success");
+    };
+  }
+
   function openGuruProOfferModal() {
     const cfg = state.aiProConfig || {};
     const alreadyReq = !!(state.user && state.user.proRequested);
@@ -358,7 +440,11 @@
       showToast("Fitur AI Pro belum diaktifkan atau API Key belum diisi Developer.", "error");
       return;
     }
-    if (!state.user || !state.user.isPro) {
+    if (!isGuruProActive(state.user)) {
+      if (state.user && state.user.isPro && state.user.proExpiresAt) {
+        DB.stopGuruPro(state.user.id, "Masa aktif Pro berakhir otomatis", true);
+        state.user.isPro = false;
+      }
       openGuruProOfferModal();
       return;
     }
@@ -367,7 +453,10 @@
       const isChat = state.aiTab === "chat";
       openModal(`
         <div class="card-header">
-          <h3 class="card-title">✨ Studio AI Guru PRO</h3>
+          <div>
+            <h3 class="card-title">✨ Studio AI Guru PRO</h3>
+            ${state.user.proExpiresAt ? `<div style="font-size:11px;color:var(--emerald);font-weight:700;">👑 Aktif s/d ${formatShortDate(state.user.proExpiresAt)} (${formatProRemaining(state.user.proExpiresAt)})</div>` : ""}
+          </div>
           <button type="button" class="btn btn-xs btn-outline" id="ai-close">✕</button>
         </div>
         <div class="subtabs">
@@ -1446,7 +1535,7 @@
     applyAppTheme();
     const unread = getUnreadNotifCount();
     const aiEnabled = !!(state.aiProConfig && state.aiProConfig.enabled);
-    const isPro = !!(state.user && state.user.isPro);
+    const isPro = isGuruProActive(state.user);
 
     appEl.innerHTML = `
       <header class="topbar">
@@ -1575,7 +1664,7 @@
     ];
 
     const aiEnabled = !!(state.aiProConfig && state.aiProConfig.enabled);
-    const isPro = !!(state.user && state.user.isPro);
+    const isPro = isGuruProActive(state.user);
 
     container.innerHTML = `
       ${renderUpdateBannerHtml()}
@@ -3776,6 +3865,10 @@
         <div class="track-row"><span class="track-sub">Alamat</span><b style="text-align:right;max-width:60%;">${esc(u.alamat || "-")}</b></div>
         <div class="track-row"><span class="track-sub">${isGuru ? "Wali Kelas" : "Kelas"}</span><b>${esc(isGuru ? u.waliKelas : u.kelas)}</b></div>
         <div class="track-row"><span class="track-sub">No. HP</span><b>${esc(u.noHp || "-")}</b></div>
+        ${isGuru && isGuruProActive(u) ? `
+          <div class="track-row"><span class="track-sub">Status PRO</span><span class="pill pill-amber">👑 AKTIF (${esc(formatProRemaining(u.proExpiresAt))})</span></div>
+          <div class="track-row"><span class="track-sub">Masa Aktif PRO</span><b style="font-size:12px;">${formatShortDate(u.proStartedAt)} – ${formatShortDate(u.proExpiresAt)}</b></div>
+        ` : ""}
         <div class="track-row"><span class="track-sub">Versi Aplikasi</span><b>v${esc(APP_INFO.version)}</b></div>
       </div>
 
@@ -3923,8 +4016,20 @@
         patch.waliKelas = document.getElementById("dud-kelas").value.trim().toUpperCase();
         const proChk = document.getElementById("dud-ispro");
         if (proChk) {
-          patch.isPro = !!proChk.checked;
-          if (patch.isPro) patch.proRequested = false;
+          const wantPro = !!proChk.checked;
+          if (wantPro && !user.isPro) {
+            patch.isPro = true;
+            patch.proRequested = false;
+            patch.proStatus = "active";
+            patch.proStartedAt = DB.nowISO();
+            patch.proExpiresAt = new Date(DB.nowMs() + 30 * 86400 * 1000).toISOString();
+            patch.proDurationLabel = "30 Hari (1 Bulan)";
+          } else if (!wantPro && user.isPro) {
+            patch.isPro = false;
+            patch.proStatus = "stopped_manual";
+            patch.proStoppedAt = DB.nowISO();
+            patch.proStopReason = "Dihentikan manual oleh Developer";
+          }
         }
       } else {
         patch.kelas = document.getElementById("dud-kelas").value.trim().toUpperCase();
@@ -4146,9 +4251,9 @@
         };
       });
       container.querySelectorAll("[data-dev-activate-pro]").forEach((b) => {
-        b.onclick = async () => {
-          await DB.updateDoc("users", b.dataset.devActivatePro, { isPro: true, proRequested: false });
-          showToast("Akun Guru PRO berhasil diaktifkan!", "success");
+        b.onclick = () => {
+          const g = state.users.find((u) => u.id === b.dataset.devActivatePro);
+          if (g) openActivateProModal(g);
         };
       });
       document.getElementById("dev-kop").onclick = openSchoolHeaderModal;
@@ -4367,6 +4472,10 @@
         `;
       };
 
+      const allGurusProView = state.users
+        .filter((u) => u.role === "guru" && (u.isPro || u.proRequested || u.proStartedAt || u.proStatus))
+        .sort((a, b) => (isGuruProActive(b) ? 1 : 0) - (isGuruProActive(a) ? 1 : 0) || new Date(b.proStartedAt || b.proRequestedAt || 0) - new Date(a.proStartedAt || a.proRequestedAt || 0));
+
       container.innerHTML = `
         <div class="card">
           <h4 class="card-title" style="margin-bottom:6px;">✨ Pengaturan AI PRO Khusus Guru (Chat &amp; TTS)</h4>
@@ -4396,6 +4505,47 @@
         </div>
 
         <div class="card">
+          <div class="card-header">
+            <div>
+              <h4 class="card-title">👑 Monitoring Pelanggan Guru PRO (${allGurusProView.length})</h4>
+              <div style="font-size:11.5px;color:var(--text-muted);">Pantau tanggal mulai, tanggal berakhir, perpanjang, atau hentikan manual kapan saja.</div>
+            </div>
+            <button type="button" class="btn btn-xs btn-primary" id="btn-pick-guru-pro">+ Aktifkan Guru</button>
+          </div>
+          ${allGurusProView.length === 0 ? `<div class="empty-state" style="padding:16px;">Belum ada guru yang berlangganan atau mengajukan PRO.</div>` :
+            allGurusProView.map((g) => {
+              const active = isGuruProActive(g);
+              const badge = active
+                ? `<span class="pill pill-green">👑 AKTIF · ${esc(formatProRemaining(g.proExpiresAt))}</span>`
+                : (g.proRequested
+                  ? `<span class="pill pill-amber">📩 Mengajukan PRO</span>`
+                  : (g.proStatus === "stopped_manual"
+                    ? `<span class="pill pill-red">⏹️ Dihentikan Manual</span>`
+                    : `<span class="pill pill-gray">⌛ Masa Aktif Habis</span>`));
+              return `
+                <div class="item-card" style="padding:11px;margin-bottom:8px;">
+                  <div class="item-meta">
+                    ${badge}
+                    ${g.proDurationLabel ? `<span class="pill pill-blue">${esc(g.proDurationLabel)}</span>` : ""}
+                  </div>
+                  <div style="font-weight:800;font-size:13.5px;">👨‍🏫 ${esc(g.namaLengkap)} <span style="font-weight:500;color:var(--text-muted);">(NISP ${esc(g.nisp)})</span></div>
+                  <div style="font-size:11.5px;color:#334155;margin:4px 0 8px;">
+                    📅 <b>Mulai:</b> ${formatDateTime(g.proStartedAt)}<br/>
+                    ⏳ <b>Berakhir:</b> ${formatDateTime(g.proExpiresAt)}
+                    ${g.proStoppedAt ? `<br/>⏹️ <b>Dihentikan pada:</b> ${formatDateTime(g.proStoppedAt)} (${esc(g.proStopReason || "-")})` : ""}
+                  </div>
+                  <div class="btn-row">
+                    <button type="button" class="btn btn-xs btn-warning" data-manage-pro-act="${g.id}">
+                      ${active ? "➕ Perpanjang" : "👑 Aktifkan PRO"}
+                    </button>
+                    ${active ? `<button type="button" class="btn btn-xs btn-danger" data-manage-pro-stop="${g.id}">⏹️ Stop Manual</button>` : ""}
+                  </div>
+                </div>
+              `;
+            }).join("")}
+        </div>
+
+        <div class="card">
           <h4 class="card-title" style="margin-bottom:8px;">🎨 Ubah Tampilan &amp; Tema Warna Tiap Aplikasi</h4>
           <form id="dev-themes-form">
             ${renderThemeEditor("guru", "Aplikasi Guru")}
@@ -4405,6 +4555,59 @@
           </form>
         </div>
       `;
+
+      const pickGuruBtn = document.getElementById("btn-pick-guru-pro");
+      if (pickGuruBtn) {
+        pickGuruBtn.onclick = () => {
+          const allGurusList = state.users.filter((u) => u.role === "guru");
+          if (!allGurusList.length) { showToast("Belum ada akun Guru terdaftar.", "error"); return; }
+          openModal(`
+            <div class="card-header">
+              <h3 class="card-title">Pilih Guru untuk Diaktifkan PRO</h3>
+              <button type="button" class="btn btn-xs btn-outline" id="pg-close">✕</button>
+            </div>
+            ${allGurusList.map((g) => `
+              <div class="track-row" style="cursor:pointer;" data-pick-gpro="${g.id}">
+                <div>
+                  <div class="track-name">👨‍🏫 ${esc(g.namaLengkap)} ${isGuruProActive(g) ? `<span class="pill pill-green">PRO</span>` : ""}</div>
+                  <div class="track-sub">NISP ${esc(g.nisp)} · Wali ${esc(g.waliKelas || "-")}</div>
+                </div>
+                <span style="color:var(--primary);font-weight:700;font-size:12px;">Pilih ›</span>
+              </div>
+            `).join("")}
+          `);
+          document.getElementById("pg-close").onclick = closeModal;
+          modalSheet.querySelectorAll("[data-pick-gpro]").forEach((row) => {
+            row.onclick = () => {
+              const g = state.users.find((x) => x.id === row.dataset.pickGpro);
+              closeModal();
+              if (g) openActivateProModal(g);
+            };
+          });
+        };
+      }
+
+      container.querySelectorAll("[data-manage-pro-act]").forEach((b) => {
+        b.onclick = () => {
+          const g = state.users.find((x) => x.id === b.dataset.manageProAct);
+          if (g) openActivateProModal(g);
+        };
+      });
+
+      container.querySelectorAll("[data-manage-pro-stop]").forEach((b) => {
+        b.onclick = () => {
+          const g = state.users.find((x) => x.id === b.dataset.manageProStop);
+          if (!g) return;
+          showConfirmModal(
+            `Hentikan langganan Guru PRO untuk "${g.namaLengkap}" sekarang juga tanpa menunggu masa aktif habis?`,
+            async () => {
+              await DB.stopGuruPro(g.id, "Dihentikan manual oleh Developer", false);
+              showToast(`Langganan PRO ${g.namaLengkap} telah dihentikan.`, "success");
+            },
+            "Stop Guru PRO Manual"
+          );
+        };
+      });
 
       container.querySelectorAll("[data-pick-theme]").forEach((sw) => {
         sw.onclick = () => {
@@ -4554,9 +4757,12 @@
         }
       });
 
-      // Jalankan pengecek deadline memakai data real-time di memori (0 extra Firestore read!)
+      // Jalankan pengecek deadline & masa aktif Guru PRO memakai data memori (0 extra Firestore read!)
       if (state.user && state.quizzes.length) {
         await DB.enforceQuizDeadlines(state.quizzes, state.users, state.quizSubmissions);
+      }
+      if (state.user && state.users.length) {
+        await DB.enforceExpiredProSubscriptions(state.users);
       }
     }, 1500);
   }
