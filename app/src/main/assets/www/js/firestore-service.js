@@ -526,7 +526,9 @@
         id: "ai_pro",
         enabled: false,
         apiKey: "",
-        price: "Rp 25.000 / bulan",
+        priceAi: 100000,
+        priceNotif: 75000,
+        bundleDiscountPct: 60,
         paymentInfo: "Hubungi Developer (Hendro Atmoko) untuk aktivasi akun Guru Pro."
       };
     }
@@ -535,7 +537,9 @@
       return this.setDoc("app_config", "ai_pro", {
         enabled: !!data.enabled,
         apiKey: (data.apiKey || "").trim(),
-        price: (data.price || "Rp 25.000 / bulan").trim(),
+        priceAi: Math.max(0, Number(data.priceAi) || 100000),
+        priceNotif: Math.max(0, Number(data.priceNotif) || 75000),
+        bundleDiscountPct: Math.max(0, Math.min(95, Number(data.bundleDiscountPct) || 60)),
         paymentInfo: (data.paymentInfo || "").trim(),
         updatedAt: this.nowISO()
       });
@@ -598,33 +602,38 @@
       return true;
     }
 
-    async requestGuruProUpgrade(guruUser) {
+    async requestGuruProUpgrade(guruUser, selectedPlan = "bundle") {
       const now = this.nowISO();
+      const planLabels = { ai: "PRO AI (Chat & TTS)", notif: "PRO Notifikasi Siswa", bundle: "PAKET BUNDEL (AI + Notif · Diskon 60%)" };
+      const label = planLabels[selectedPlan] || planLabels.bundle;
       await this.updateDoc("users", guruUser.id, {
         proRequested: true,
+        proRequestedPlan: selectedPlan,
         proRequestedAt: now
       });
       await this.sendClassNotification({
         targetClass: null,
         targetUserId: DEVELOPER_ACCOUNT.id,
         type: "pro_request",
-        title: `👑 Permintaan Upgrade Pro: ${guruUser.namaLengkap}`,
-        body: `Guru ${guruUser.namaLengkap} (NISP ${guruUser.nisp}, HP ${guruUser.noHp || "-"}) mengajukan upgrade ke Versi Pro (AI Chat & TTS).`,
+        title: `👑 Permintaan ${label}`,
+        body: `Guru ${guruUser.namaLengkap} (NISP ${guruUser.nisp}, HP ${guruUser.noHp || "-"}) mengajukan paket ${label}.`,
         refId: guruUser.id,
         senderName: guruUser.namaLengkap
       });
       return true;
     }
 
-    async activateGuruPro(guruId, { durationDays = 30, customEndIso = null, durationLabel = "30 Hari" } = {}) {
+    async activateGuruPro(guruId, { durationDays = 30, customEndIso = null, durationLabel = "30 Hari", proPlan = "bundle", customApiKey = null } = {}) {
       const nowMs = this.nowMs();
       const startIso = new Date(nowMs).toISOString();
       const endIso = customEndIso
         ? new Date(customEndIso).toISOString()
         : new Date(nowMs + (Number(durationDays) || 30) * 86400 * 1000).toISOString();
 
-      await this.updateDoc("users", guruId, {
+      const planNames = { ai: "PRO AI (Chat & TTS)", notif: "PRO Notifikasi", bundle: "PRO BUNDEL (AI + Notifikasi)" };
+      const patch = {
         isPro: true,
+        proPlan: proPlan || "bundle",
         proRequested: false,
         proStatus: "active",
         proStartedAt: startIso,
@@ -632,14 +641,18 @@
         proDurationLabel: durationLabel,
         proStoppedAt: null,
         proStopReason: ""
-      });
+      };
+      if (customApiKey !== null) {
+        patch.customApiKey = String(customApiKey).trim();
+      }
+      await this.updateDoc("users", guruId, patch);
 
       await this.sendClassNotification({
         targetClass: null,
         targetUserId: guruId,
         type: "pro_status",
-        title: "👑 Akun Guru PRO Anda Aktif!",
-        body: `Selamat! Fitur AI Chat & TTS aktif mulai ${new Date(startIso).toLocaleDateString("id-ID")} sampai ${new Date(endIso).toLocaleDateString("id-ID")}.`,
+        title: `👑 ${planNames[patch.proPlan] || "Akun Guru PRO"} Aktif!`,
+        body: `Selamat! Paket ${planNames[patch.proPlan] || "PRO"} aktif mulai ${new Date(startIso).toLocaleDateString("id-ID")} sampai ${new Date(endIso).toLocaleDateString("id-ID")}.`,
         refId: guruId,
         senderName: "Developer KelasKita"
       });
@@ -1526,7 +1539,9 @@
           id: "ai_pro",
           enabled: true,
           apiKey: "",
-          price: "Rp 100.000 / bulan",
+          priceAi: 100000,
+          priceNotif: 75000,
+          bundleDiscountPct: 60,
           paymentInfo: "Hubungi Developer (Hendro Atmoko) untuk aktivasi akun Guru Pro."
         }
       ];

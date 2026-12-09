@@ -12,18 +12,21 @@
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
 </head>
 <body>
-  <!-- Android Heads-Up Push Notification Container -->
+  <!-- Innovative Android Heads-Up Push Notification Banner -->
   <div id="android-notif-banner" class="android-notif-banner hidden" role="alert">
+    <div class="anb-glow-bar"></div>
     <div class="anb-icon" id="anb-icon">🔔</div>
     <div class="anb-body">
       <div class="anb-top">
-        <span class="anb-app">KelasKita</span>
+        <span class="anb-app" id="anb-tag">KELASKITA</span>
         <span class="anb-time" id="anb-time">Baru saja</span>
       </div>
       <div class="anb-title" id="anb-title">Notifikasi Baru</div>
       <div class="anb-text" id="anb-text">Pesan notifikasi</div>
+      <div class="anb-cta">Ketuk untuk membuka langsung →</div>
     </div>
     <button type="button" class="anb-close" id="anb-close" aria-label="Tutup">✕</button>
+    <div class="anb-progress" id="anb-progress"></div>
   </div>
 
   <!-- Toast ringan -->

@@ -1,0 +1,24 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Latar Gelap Slate Khusus Aplikasi Developer -->
+    <path
+        android:fillColor="#0F172A"
+        android:pathData="M0,0h108v108h-108z" />
+    <path
+        android:fillColor="#1E293B"
+        android:pathData="M0,62L108,38L108,108L0,108Z" />
+    <!-- Perisai Admin / Developer -->
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M54,20L26,31v22c0,17.5 11.9,33.7 28,38c16.1,-4.3 28,-20.5 28,-38V31L54,20z" />
+    <path
+        android:fillColor="#0F172A"
+        android:pathData="M54,26L32,35v18c0,14 9.5,27 22,30.6C66.5,80 76,67 76,53V35L54,26z" />
+    <!-- Simbol Kode </> -->
+    <path
+        android:fillColor="#FACC15"
+        android:pathData="M45,44l-9,9l9,9l3,-3l-6,-6l6,-6zM63,44l-3,3l6,6l-6,6l3,3l9,-9zM56,41l-6,24l3.6,1l6,-24z" />
+</vector>

@@ -1,0 +1,31 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Latar Biru Royal Khusus Aplikasi Guru -->
+    <path
+        android:fillColor="#1D4ED8"
+        android:pathData="M0,0h108v108h-108z" />
+    <path
+        android:fillColor="#1E3A8A"
+        android:pathData="M0,66L108,42L108,108L0,108Z" />
+    <!-- Papan Tulis Mengajar -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M24,28h60c2.2,0 4,1.8 4,4v34c0,2.2 -1.8,4 -4,4H24c-2.2,0 -4,-1.8 -4,-4V32C20,29.8 21.8,28 24,28z" />
+    <path
+        android:fillColor="#DBEAFE"
+        android:pathData="M27,34h54v28H27z" />
+    <!-- Garis Materi di Papan -->
+    <path
+        android:fillColor="#1D4ED8"
+        android:pathData="M34,42h24v4H34zM34,50h38v4H34z" />
+    <!-- Kaki Papan & Toga Aksen Emas -->
+    <path
+        android:fillColor="#FBBF24"
+        android:pathData="M54,70l-14,14h7l7,-7l7,7h7L54,70z" />
+    <path
+        android:fillColor="#FBBF24"
+        android:pathData="M68,38l10,5l-10,5l-10,-5z" />
+</vector>

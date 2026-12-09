@@ -53,13 +53,33 @@
     }
   }
 
+  // Bersihkan seluruh simbol Markdown (**tebal**, *miring*, ### judul, `kode`, dll.) menjadi teks polos rapi
+  function stripMarkdownPlainText(raw) {
+    if (!raw) return "";
+    return String(raw)
+      .replace(/```[a-zA-Z0-9_-]*\n?/g, "")
+      .replace(/```/g, "")
+      .replace(/^#{1,6}\s+/gm, "")
+      .replace(/\*\*\*(.*?)\*\*\*/g, "$1")
+      .replace(/\*\*(.*?)\*\*/g, "$1")
+      .replace(/__(.*?)__/g, "$1")
+      .replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,!?:;]|$)/g, "$1$2")
+      .replace(/(^|[\s(])_([^_\n]+)_(?=[\s).,!?:;]|$)/g, "$1$2")
+      .replace(/`([^`]+)`/g, "$1")
+      .replace(/^\s*>\s?/gm, "")
+      .replace(/^\s*[\*\-]\s+/gm, "• ")
+      .replace(/^\s*[-*_]{3,}\s*$/gm, "")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim();
+  }
+
   async function callGeminiChat(apiKey, historyMessages, userPrompt) {
     if (!apiKey) {
       throw new Error("API Key AI belum dipasang oleh Developer.");
     }
     const systemInstruction = {
       parts: [{
-        text: "Kamu adalah Asisten AI Guru Pro di aplikasi KelasKita. Bantu guru Indonesia membuat materi pelajaran yang jelas, RPP, dan soal pilihan ganda/isian. Jika guru meminta soal, gunakan format rapi: nomor '1.', pilihan 'A.' 'B.' 'C.' 'D.', dan baris 'Kunci: A' agar bisa langsung dipakai di Mode 1 Lembar Word."
+        text: "Kamu adalah Asisten AI Guru Pro di aplikasi KelasKita. Bantu guru Indonesia membuat materi pelajaran yang jelas, RPP, dan soal pilihan ganda/isian. ATURAN FORMAT WAJIB: JANGAN PERNAH menggunakan format Markdown dalam bentuk apa pun (DILARANG memakai tanda bintang **tebal** atau *miring*, DILARANG tanda pagar ###, DILARANG backtick `, DILARANG simbol bullet * atau -). Tulis murni dalam teks biasa yang bersih dan rapi menggunakan baris baru dan penomoran angka/huruf biasa. Jika guru meminta soal, gunakan format: nomor '1.', pilihan 'A.' 'B.' 'C.' 'D.', dan baris 'Kunci: A'."
       }]
     };
 
@@ -96,7 +116,7 @@
         const text = data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts
           ? data.candidates[0].content.parts.map((p) => p.text || "").join("")
           : "";
-        if (text) return text.trim();
+        if (text) return stripMarkdownPlainText(text);
       } catch (e) {
         lastErr = e;
       }

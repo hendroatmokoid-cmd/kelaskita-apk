@@ -186,11 +186,29 @@
       } catch (e) {}
     }
 
-    const icons = { material: "📘", quiz: "📝", warning: "⚠️", submission: "✅" };
+    const icons = { material: "📘", quiz: "📝", warning: "⚠️", submission: "✅", pro_status: "👑", approval: "✅" };
+    const tags = {
+      material: "MATERI BARU",
+      quiz: "SOAL & TUGAS BARU",
+      warning: "PERINGATAN PENTING",
+      submission: "TUGAS DIKUMPULKAN",
+      pro_status: "KELASKITA PRO",
+      approval: "PERSETUJUAN AKUN"
+    };
     document.getElementById("anb-icon").textContent = icons[notif.type] || "🔔";
+    const tagEl = document.getElementById("anb-tag");
+    if (tagEl) tagEl.textContent = tags[notif.type] || "KELASKITA";
     document.getElementById("anb-title").textContent = notif.title || "Notifikasi Baru";
     document.getElementById("anb-text").textContent = notif.body || "";
     document.getElementById("anb-time").textContent = "Baru saja";
+
+    // Reset animasi progress bar bawah notifikasi
+    const progEl = document.getElementById("anb-progress");
+    if (progEl) {
+      progEl.style.animation = "none";
+      void progEl.offsetWidth;
+      progEl.style.animation = "notifShrinkBar 6.5s linear forwards";
+    }
 
     notifBanner.className = "android-notif-banner notif-" + (notif.type || "material");
     state.activeBannerNotif = notif;
@@ -225,13 +243,45 @@
 
   const APP_INFO = {
     name: APP_MODE === "guru" ? "KelasKita Guru" : (APP_MODE === "siswa" ? "KelasKita Siswa" : "KelasKita Developer"),
-    version: "2.0.0",
+    version: "2.1.0",
     creator: "Hendro Atmoko",
     address: "Kemasan RT 02 RW 03",
     postalCode: "57555",
     regency: "Sukoharjo",
     facebook: "https://www.facebook.com/hendroatmoko.official"
   };
+
+  function formatRupiah(amount) {
+    const n = Number(amount) || 0;
+    return "Rp " + n.toLocaleString("id-ID");
+  }
+
+  function calcProPricing(cfg) {
+    const priceAi = Number(cfg && cfg.priceAi) || 100000;
+    const priceNotif = Number(cfg && cfg.priceNotif) || 75000;
+    const discPct = (cfg && cfg.bundleDiscountPct !== undefined) ? Number(cfg.bundleDiscountPct) : 60;
+    const normalTotal = priceAi + priceNotif;
+    const bundlePrice = Math.round(normalTotal * (100 - discPct) / 100);
+    const savedAmount = normalTotal - bundlePrice;
+    return { priceAi, priceNotif, discPct, normalTotal, bundlePrice, savedAmount };
+  }
+
+  function hasGuruProAI(user) {
+    if (!isGuruProActive(user)) return false;
+    return !user.proPlan || user.proPlan === "ai" || user.proPlan === "bundle";
+  }
+
+  function hasGuruProNotif(user) {
+    if (!isGuruProActive(user)) return false;
+    return user.proPlan === "notif" || user.proPlan === "bundle";
+  }
+
+  function getEffectiveGuruApiKey(user) {
+    if (user && user.customApiKey && String(user.customApiKey).trim()) {
+      return String(user.customApiKey).trim();
+    }
+    return (state.aiProConfig && state.aiProConfig.apiKey) ? String(state.aiProConfig.apiKey).trim() : "";
+  }
 
   const THEME_PRESETS = [
     { name: "Biru Klasik", primary: "#1D4ED8", dark: "#1E3A8A" },
@@ -336,6 +386,7 @@
   function openActivateProModal(guruUser) {
     if (!guruUser) return;
     const defEnd = new Date(DB.nowMs() + 30 * 86400 * 1000).toISOString().slice(0, 10);
+    const curPlan = guruUser.proPlan || guruUser.proRequestedPlan || "bundle";
     openModal(`
       <div class="card-header">
         <h3 class="card-title">👑 Aktifkan / Perpanjang Guru PRO</h3>
@@ -348,6 +399,14 @@
         </div>
       </div>
       <form id="activate-pro-form">
+        <div class="form-group">
+          <label class="form-label">Pilih Paket PRO *</label>
+          <select class="form-control" id="ap-plan">
+            <option value="bundle" ${curPlan === "bundle" ? "selected" : ""}>🔥 Paket Bundel (AI Chat/TTS + Notif Siswa · Diskon 60%)</option>
+            <option value="ai" ${curPlan === "ai" ? "selected" : ""}>✨ Paket PRO AI saja (Chat &amp; TTS)</option>
+            <option value="notif" ${curPlan === "notif" ? "selected" : ""}>🔔 Paket PRO Notifikasi Siswa saja</option>
+          </select>
+        </div>
         <div class="form-group">
           <label class="form-label">Pilih Masa Aktif PRO *</label>
           <select class="form-control" id="ap-duration">
@@ -363,9 +422,10 @@
           <label class="form-label">Tanggal Berakhir (Pukul 23:59)</label>
           <input type="date" class="form-control" id="ap-custom-date" value="${defEnd}" />
         </div>
-        <div style="font-size:11.5px;color:var(--text-muted);margin-bottom:12px;">
-          • Mulai aktif otomatis terhitung <b>sekarang</b>.<br/>
-          • Sistem akan <b>otomatis menghentikan akses PRO</b> saat masa aktif berakhir, atau Anda bisa menghentikannya kapan saja secara manual.
+        <div class="form-group">
+          <label class="form-label">🔑 API Key Khusus Guru Ini (Opsional — Hemat Kuota!)</label>
+          <input type="text" class="form-control" id="ap-custom-key" value="${esc(guruUser.customApiKey || "")}" placeholder="Kosongkan untuk pakai API Key Global" />
+          <div style="font-size:11px;color:var(--text-muted);margin-top:3px;">Isi API Key Gemini tersendiri untuk guru ini agar kuota tidak bercampur dengan guru lain.</div>
         </div>
         <button type="submit" class="btn btn-warning btn-block">👑 Simpan &amp; Aktifkan Guru PRO</button>
       </form>
@@ -378,19 +438,25 @@
 
     document.getElementById("activate-pro-form").onsubmit = async (ev) => {
       ev.preventDefault();
+      const proPlan = document.getElementById("ap-plan").value;
+      const customApiKey = document.getElementById("ap-custom-key").value;
       if (durSel.value === "custom") {
         const dStr = document.getElementById("ap-custom-date").value;
         if (!dStr) { showToast("Pilih tanggal berakhir!", "error"); return; }
         await DB.activateGuruPro(guruUser.id, {
           customEndIso: dStr + "T23:59:59",
-          durationLabel: "Custom s/d " + dStr
+          durationLabel: "Custom s/d " + dStr,
+          proPlan,
+          customApiKey
         });
       } else {
         const days = parseInt(durSel.value, 10) || 30;
         const labelMap = { 7: "7 Hari", 30: "30 Hari (1 Bulan)", 90: "90 Hari (3 Bulan)", 180: "180 Hari (6 Bulan)", 365: "365 Hari (1 Tahun)" };
         await DB.activateGuruPro(guruUser.id, {
           durationDays: days,
-          durationLabel: labelMap[days] || (days + " Hari")
+          durationLabel: labelMap[days] || (days + " Hari"),
+          proPlan,
+          customApiKey
         });
       }
       closeModal();
@@ -398,241 +464,302 @@
     };
   }
 
-  function openGuruProOfferModal() {
+  function renderGuruAiProPage(container) {
     const cfg = state.aiProConfig || {};
-    const alreadyReq = !!(state.user && state.user.proRequested);
-    openModal(`
-      <div class="card-header">
-        <h3 class="card-title">👑 Upgrade ke KelasKita Guru PRO</h3>
-        <button type="button" class="btn btn-xs btn-outline" id="pro-close">✕</button>
-      </div>
-      <div class="promo-slide ps-amber" style="border-radius:14px;min-height:auto;padding:14px;margin-bottom:12px;">
-        <div class="promo-tag">✨ FITUR AI KHUSUS GURU PRO</div>
-        <h3 class="promo-title">AI Chat Asisten &amp; AI TTS Studio</h3>
-        <p class="promo-desc" style="margin-bottom:0;">
-          • <b>AI Chat Guru:</b> Buat materi pelajaran, RPP &amp; 10 soal otomatis siap kirim!<br/>
-          • <b>AI TTS (Suara Narasi):</b> Ubah teks materi menjadi audio suara profesional (.WAV)!
-        </p>
-      </div>
-      <div class="track-row"><span class="track-sub">Harga Paket Pro</span><b style="color:var(--primary);font-size:15px;">${esc(cfg.price || "Hubungi Developer")}</b></div>
-      <div style="font-size:12.5px;color:#334155;background:#F8FAFC;padding:10px;border-radius:10px;margin:10px 0;">
-        <b>Informasi Aktivasi:</b><br/>${esc(cfg.paymentInfo || "Hubungi Developer untuk aktivasi akun Guru Pro Anda.")}
-      </div>
-      ${alreadyReq
-        ? `<div class="alert-box alert-info" style="margin-bottom:0;">⏳ Permintaan Upgrade Pro Anda sudah dikirim ke Developer. Mohon tunggu aktivasi!</div>`
-        : `<button type="button" class="btn btn-warning btn-block" id="btn-req-pro-now">🚀 Ajukan Upgrade ke Versi Pro</button>`}
-    `);
-    document.getElementById("pro-close").onclick = closeModal;
-    const reqBtn = document.getElementById("btn-req-pro-now");
-    if (reqBtn) {
-      reqBtn.onclick = async () => {
-        await DB.requestGuruProUpgrade(state.user);
-        state.user.proRequested = true;
-        closeModal();
-        showToast("Permintaan Upgrade Pro dikirim ke Developer!", "success");
-      };
-    }
-  }
+    const pr = calcProPricing(cfg);
+    const hasAI = hasGuruProAI(state.user);
+    const hasNotif = hasGuruProNotif(state.user);
+    const effectiveKey = getEffectiveGuruApiKey(state.user);
+    const usingPersonalKey = !!(state.user && state.user.customApiKey && state.user.customApiKey.trim());
 
-  function openGuruAiStudioModal() {
-    const cfg = state.aiProConfig || {};
-    if (!cfg.enabled || !cfg.apiKey) {
-      showToast("Fitur AI Pro belum diaktifkan atau API Key belum diisi Developer.", "error");
-      return;
-    }
-    if (!isGuruProActive(state.user)) {
-      if (state.user && state.user.isPro && state.user.proExpiresAt) {
-        DB.stopGuruPro(state.user.id, "Masa aktif Pro berakhir otomatis", true);
-        state.user.isPro = false;
-      }
-      openGuruProOfferModal();
-      return;
-    }
-
-    const renderAiModalBody = () => {
-      const isChat = state.aiTab === "chat";
-      openModal(`
-        <div class="card-header">
-          <div>
-            <h3 class="card-title">✨ Studio AI Guru PRO</h3>
-            ${state.user.proExpiresAt ? `<div style="font-size:11px;color:var(--emerald);font-weight:700;">👑 Aktif s/d ${formatShortDate(state.user.proExpiresAt)} (${formatProRemaining(state.user.proExpiresAt)})</div>` : ""}
-          </div>
-          <button type="button" class="btn btn-xs btn-outline" id="ai-close">✕</button>
-        </div>
-        <div class="subtabs">
-          <button type="button" class="subtab-btn ${isChat ? "active" : ""}" id="ai-tab-chat">💬 AI Chat Guru</button>
-          <button type="button" class="subtab-btn ${!isChat ? "active" : ""}" id="ai-tab-tts">🎙️ AI TTS (Suara)</button>
-        </div>
-
-        ${isChat ? `
-          <div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:8px;">
-            <button type="button" class="demo-chip" data-ai-tpl="Buatkan materi pelajaran Matematika kelas 8 tentang Teorema Pythagoras yang jelas beserta contoh soal.">📘 Materi</button>
-            <button type="button" class="demo-chip" data-ai-tpl="Buatkan 10 soal pilihan ganda IPA kelas 7 beserta pilihan A B C D dan Kunci jawaban siap copy-paste.">📝 10 Soal PG</button>
-            <button type="button" class="demo-chip" data-ai-tpl="Buatkan RPP singkat 1 pertemuan tentang Teks Eksplanasi kelas 8.">📋 RPP</button>
-          </div>
-          <div class="ai-chat-box" id="ai-chat-history">
-            ${state.aiChatMessages.length === 0
-              ? `<div style="text-align:center;color:var(--text-muted);font-size:12px;padding:18px;">Halo ${esc(state.user.namaLengkap)}! Tanyakan apa saja atau minta buatkan materi &amp; 10 soal otomatis.</div>`
-              : state.aiChatMessages.map((m, i) => `
-                <div class="ai-msg ${m.role === "user" ? "ai-msg-user" : "ai-msg-bot"}">
-                  ${esc(m.text)}
-                  ${m.role === "assistant" ? `
-                    <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:8px;padding-top:6px;border-top:1px solid #E2E8F0;">
-                      <button type="button" class="btn btn-xs btn-soft" data-ai-copy="${i}">📋 Salin</button>
-                      <button type="button" class="btn btn-xs btn-primary" data-ai-tomat="${i}">📘 Ke Materi</button>
-                      <button type="button" class="btn btn-xs btn-purple" data-ai-toquiz="${i}">📝 Ke 1 Lembar Soal</button>
-                    </div>
-                  ` : ""}
-                </div>
-              `).join("")}
-            ${state.aiBusy ? `<div class="ai-msg ai-msg-bot">⏳ Sedang menyusun jawaban AI...</div>` : ""}
-          </div>
-          <form id="ai-chat-form" style="display:flex;gap:6px;">
-            <input type="text" class="form-control" id="ai-chat-input" placeholder="Tulis perintah untuk AI Guru..." required ${state.aiBusy ? "disabled" : ""} />
-            <button type="submit" class="btn btn-primary btn-sm" ${state.aiBusy ? "disabled" : ""}>Kirim</button>
-          </form>
-        ` : `
-          <div class="form-group">
-            <label class="form-label">Naskah Materi / Narasi yang Akan Dibacakan AI *</label>
-            <textarea class="form-control" id="ai-tts-text" rows="4" placeholder="Ketik atau tempel naskah penjelasan materi untuk diubah menjadi suara narasi..."></textarea>
-          </div>
-          <div class="form-row">
-            <div class="form-group">
-              <label class="form-label">Karakter Suara AI</label>
-              <select class="form-control" id="ai-tts-voice">
-                ${(window.KelasKitaAI ? window.KelasKitaAI.VOICES : []).map((v) => `<option value="${v.id}">${esc(v.label)}</option>`).join("")}
-              </select>
+    // Jika Guru belum memiliki PRO AI -> Tampilkan halaman luas Penawaran 3 Paket PRO
+    if (!hasAI) {
+      const alreadyReq = !!(state.user && state.user.proRequested);
+      container.innerHTML = `
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3 class="card-title">👑 Upgrade ke KelasKita Guru PRO</h3>
+              <div style="font-size:12px;color:var(--text-muted);">Pilih paket sesuai kebutuhan mengajar Anda.</div>
             </div>
-            <div class="form-group">
-              <label class="form-label">Gaya Bicara</label>
-              <select class="form-control" id="ai-tts-style">
-                <option value="ramah, jelas, dan edukatif seperti guru mengajar">Ramah &amp; Edukatif</option>
-                <option value="tegas, formal, dan berwibawa">Tegas &amp; Formal</option>
-                <option value="ceria dan penuh semangat untuk siswa">Ceria &amp; Semangat</option>
-                <option value="pelan, tenang, dan mudah dicatat siswa">Pelan &amp; Jelas</option>
-              </select>
-            </div>
+            <button type="button" class="btn btn-xs btn-outline" id="ai-page-back">← Beranda</button>
           </div>
-          <div class="btn-row" style="margin-bottom:10px;">
-            <button type="button" class="btn btn-primary btn-sm" id="btn-gen-tts" ${state.aiBusy ? "disabled" : ""}>
-              ${state.aiBusy ? "⏳ Membuat Audio AI..." : "🎙️ Buat Audio AI (WAV)"}
-            </button>
-            <button type="button" class="btn btn-outline btn-sm" id="btn-offline-tts">🔊 Baca Cepat (Offline)</button>
-          </div>
-          ${state.aiAudioUrl ? `
-            <div class="card" style="background:#F8FAFC;margin-bottom:0;">
-              <div style="font-size:12px;font-weight:700;margin-bottom:6px;">🎧 Hasil Audio Narasi AI:</div>
-              <audio controls src="${state.aiAudioUrl}" style="width:100%;margin-bottom:8px;"></audio>
-              <a href="${state.aiAudioUrl}" download="KelasKita-Narasi-AI.wav" class="btn btn-success btn-xs btn-block" style="text-decoration:none;">⬇️ Unduh Audio (.WAV)</a>
+
+          ${alreadyReq ? `
+            <div class="alert-box alert-info" style="font-size:12.5px;">
+              ⏳ Permintaan Upgrade PRO Anda sudah dikirim ke Developer. Mohon tunggu aktivasi!
             </div>
           ` : ""}
+
+          ${hasNotif ? `
+            <div class="alert-box alert-success" style="font-size:12px;">
+              ✅ Paket <b>PRO Notifikasi Siswa</b> Anda saat ini AKTIF (${esc(formatProRemaining(state.user.proExpiresAt))}). Anda dapat menambah Paket AI atau Bundel!
+            </div>
+          ` : ""}
+
+          <!-- PAKET BUNDEL DISKON 60% -->
+          <div class="pro-plan-card plan-bundle">
+            <div class="plan-discount-tag">🔥 DISKON ${pr.discPct}%</div>
+            <div style="font-weight:900;font-size:15.5px;color:#92400E;">👑 PAKET BUNDEL LENGKAP (AI + Notifikasi)</div>
+            <div style="font-size:12px;color:#78350F;margin:4px 0 8px;">
+              • <b>AI Chat Guru:</b> Buat materi, RPP &amp; 10 soal otomatis tanpa markdown!<br/>
+              • <b>AI TTS Studio:</b> Ubah naskah materi menjadi audio narasi .WAV!<br/>
+              • <b>Notifikasi Push Inovatif:</b> Kirim materi &amp; soal otomatis berdering di HP siswa!
+            </div>
+            <div style="margin-bottom:10px;">
+              <span class="price-strike">${formatRupiah(pr.normalTotal)}</span>
+              <span class="price-main" style="color:#B45309;">${formatRupiah(pr.bundlePrice)}</span>
+              <span class="pill pill-red" style="margin-left:6px;">Hemat ${formatRupiah(pr.savedAmount)}</span>
+            </div>
+            <button type="button" class="btn btn-warning btn-block" data-req-plan="bundle">🚀 Ajukan Paket Bundel (Diskon ${pr.discPct}%)</button>
+          </div>
+
+          <!-- PAKET AI SAJA -->
+          <div class="pro-plan-card">
+            <div style="font-weight:800;font-size:14.5px;">✨ Paket PRO AI (Chat &amp; TTS)</div>
+            <div style="font-size:12px;color:var(--text-muted);margin:3px 0 8px;">Akses penuh halaman khusus AI Chat Guru &amp; Studio Suara AI TTS.</div>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
+              <span class="price-main">${formatRupiah(pr.priceAi)}</span>
+              <button type="button" class="btn btn-sm btn-primary" data-req-plan="ai">Ajukan Paket AI</button>
+            </div>
+          </div>
+
+          <!-- PAKET NOTIFIKASI SAJA -->
+          <div class="pro-plan-card">
+            <div style="font-weight:800;font-size:14.5px;">🔔 Paket PRO Notifikasi Push Siswa</div>
+            <div style="font-size:12px;color:var(--text-muted);margin:3px 0 8px;">Setiap materi &amp; soal yang dikirim otomatis mengirim notifikasi push inovatif ke HP siswa.</div>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
+              <span class="price-main">${formatRupiah(pr.priceNotif)}</span>
+              <button type="button" class="btn btn-sm btn-purple" data-req-plan="notif">Ajukan Paket Notif</button>
+            </div>
+          </div>
+
+          <div style="font-size:12px;color:#334155;background:#F8FAFC;padding:10px;border-radius:10px;margin-top:8px;">
+            <b>Informasi Pembayaran &amp; Aktivasi:</b><br/>${esc(cfg.paymentInfo || "Hubungi Developer untuk aktivasi.")}
+          </div>
+        </div>
+      `;
+      document.getElementById("ai-page-back").onclick = () => { state.tab = "home"; renderGuruShell(); };
+      container.querySelectorAll("[data-req-plan]").forEach((btn) => {
+        btn.onclick = async () => {
+          await DB.requestGuruProUpgrade(state.user, btn.dataset.reqPlan);
+          state.user.proRequested = true;
+          state.user.proRequestedPlan = btn.dataset.reqPlan;
+          showToast("Permintaan Upgrade PRO berhasil dikirim ke Developer!", "success");
+          renderGuruAiProPage(container);
+        };
+      });
+      return;
+    }
+
+    // HALAMAN KHUSUS AI GURU PRO YANG LUAS (BUKAN POPUP!)
+    const isChat = state.aiTab === "chat";
+    container.innerHTML = `
+      <div class="ai-fullpage-wrap">
+        <div class="card" style="margin-bottom:10px;">
+          <div class="card-header" style="margin-bottom:8px;">
+            <div>
+              <h3 class="card-title">✨ Studio AI Guru PRO</h3>
+              <div style="font-size:11.5px;color:var(--emerald);font-weight:700;">
+                👑 Aktif s/d ${formatShortDate(state.user.proExpiresAt)} (${esc(formatProRemaining(state.user.proExpiresAt))})
+                · ${usingPersonalKey ? "🔑 API Key Khusus" : "🌐 API Key Global"}
+              </div>
+            </div>
+            <button type="button" class="btn btn-xs btn-outline" id="ai-page-back">← Beranda</button>
+          </div>
+
+          <div class="subtabs" style="margin-bottom:0;">
+            <button type="button" class="subtab-btn ${isChat ? "active" : ""}" id="ai-tab-chat">💬 AI Chat Guru</button>
+            <button type="button" class="subtab-btn ${!isChat ? "active" : ""}" id="ai-tab-tts">🎙️ AI TTS (Narasi Suara)</button>
+          </div>
+        </div>
+
+        ${!effectiveKey ? `
+          <div class="alert-box alert-danger">
+            ⚠️ API Key AI belum dipasang oleh Developer. Hubungi Developer untuk mengisi API Key Global atau API Key khusus akun Anda.
+          </div>
+        ` : ""}
+
+        ${isChat ? `
+          <div class="card" style="flex:1;display:flex;flex-direction:column;">
+            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;">
+              <button type="button" class="demo-chip" data-ai-tpl="Buatkan materi pelajaran Matematika kelas 8 tentang Teorema Pythagoras yang jelas beserta contoh soal.">📘 Buat Materi</button>
+              <button type="button" class="demo-chip" data-ai-tpl="Buatkan 10 soal pilihan ganda IPA kelas 7 beserta pilihan A B C D dan Kunci jawaban siap copy-paste.">📝 10 Soal PG</button>
+              <button type="button" class="demo-chip" data-ai-tpl="Buatkan RPP singkat 1 pertemuan tentang Teks Eksplanasi kelas 8.">📋 Buat RPP</button>
+              ${state.aiChatMessages.length ? `<button type="button" class="demo-chip" id="btn-ai-clear" style="color:var(--danger);">🗑️ Bersihkan Chat</button>` : ""}
+            </div>
+
+            <div class="ai-chat-box-full" id="ai-chat-history">
+              ${state.aiChatMessages.length === 0
+                ? `<div style="text-align:center;color:var(--text-muted);font-size:13px;padding:40px 14px;">
+                    <div style="font-size:38px;margin-bottom:8px;">🤖</div>
+                    <b>Halo ${esc(state.user.namaLengkap)}!</b><br/>
+                    Tanyakan apa saja atau minta buatkan materi pelajaran, RPP, dan 10 soal otomatis.<br/>
+                    <span style="font-size:11.5px;">Jawaban tampil bersih tanpa simbol markdown, siap langsung dikirim ke Materi atau 1 Lembar Soal!</span>
+                  </div>`
+                : state.aiChatMessages.map((m, i) => `
+                  <div class="ai-msg ${m.role === "user" ? "ai-msg-user" : "ai-msg-bot"}">
+                    ${esc(m.text)}
+                    ${m.role === "assistant" ? `
+                      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:9px;padding-top:7px;border-top:1px solid #E2E8F0;">
+                        <button type="button" class="btn btn-xs btn-soft" data-ai-copy="${i}">📋 Salin</button>
+                        <button type="button" class="btn btn-xs btn-primary" data-ai-tomat="${i}">📘 Ke Buat Materi</button>
+                        <button type="button" class="btn btn-xs btn-purple" data-ai-toquiz="${i}">📝 Ke 1 Lembar Soal</button>
+                      </div>
+                    ` : ""}
+                  </div>
+                `).join("")}
+              ${state.aiBusy ? `<div class="ai-msg ai-msg-bot">⏳ AI sedang menyusun jawaban bersih untuk Anda...</div>` : ""}
+            </div>
+
+            <form id="ai-chat-form" style="display:flex;gap:8px;margin-top:auto;">
+              <input type="text" class="form-control" id="ai-chat-input" placeholder="Tulis pertanyaan atau perintah untuk AI Guru..." required ${state.aiBusy ? "disabled" : ""} />
+              <button type="submit" class="btn btn-primary" ${state.aiBusy ? "disabled" : ""}>Kirim</button>
+            </form>
+          </div>
+        ` : `
+          <div class="card">
+            <div class="form-group">
+              <label class="form-label">Naskah Materi / Narasi yang Akan Dibacakan AI *</label>
+              <textarea class="form-control" id="ai-tts-text" rows="6" placeholder="Ketik atau tempel naskah penjelasan materi untuk diubah menjadi suara narasi..."></textarea>
+            </div>
+            <div class="form-row">
+              <div class="form-group">
+                <label class="form-label">Karakter Suara AI</label>
+                <select class="form-control" id="ai-tts-voice">
+                  ${(window.KelasKitaAI ? window.KelasKitaAI.VOICES : []).map((v) => `<option value="${v.id}">${esc(v.label)}</option>`).join("")}
+                </select>
+              </div>
+              <div class="form-group">
+                <label class="form-label">Gaya Bicara</label>
+                <select class="form-control" id="ai-tts-style">
+                  <option value="ramah, jelas, dan edukatif seperti guru mengajar">Ramah &amp; Edukatif</option>
+                  <option value="tegas, formal, dan berwibawa">Tegas &amp; Formal</option>
+                  <option value="ceria dan penuh semangat untuk siswa">Ceria &amp; Semangat</option>
+                  <option value="pelan, tenang, dan mudah dicatat siswa">Pelan &amp; Jelas</option>
+                </select>
+              </div>
+            </div>
+            <div class="btn-row" style="margin-bottom:12px;">
+              <button type="button" class="btn btn-primary" id="btn-gen-tts" ${state.aiBusy ? "disabled" : ""}>
+                ${state.aiBusy ? "⏳ Membuat Audio AI..." : "🎙️ Buat Audio AI (.WAV)"}
+              </button>
+              <button type="button" class="btn btn-outline" id="btn-offline-tts">🔊 Baca Cepat (Offline)</button>
+            </div>
+            ${state.aiAudioUrl ? `
+              <div class="card" style="background:#F8FAFC;margin-bottom:0;">
+                <div style="font-size:12.5px;font-weight:800;margin-bottom:6px;">🎧 Hasil Audio Narasi AI:</div>
+                <audio controls src="${state.aiAudioUrl}" style="width:100%;margin-bottom:8px;"></audio>
+                <a href="${state.aiAudioUrl}" download="KelasKita-Narasi-AI.wav" class="btn btn-success btn-sm btn-block" style="text-decoration:none;">⬇️ Unduh Audio (.WAV)</a>
+              </div>
+            ` : ""}
+          </div>
         `}
-      `);
+      </div>
+    `;
 
-      document.getElementById("ai-close").onclick = closeModal;
-      document.getElementById("ai-tab-chat").onclick = () => { state.aiTab = "chat"; renderAiModalBody(); };
-      document.getElementById("ai-tab-tts").onclick = () => { state.aiTab = "tts"; renderAiModalBody(); };
+    document.getElementById("ai-page-back").onclick = () => { state.tab = "home"; renderGuruShell(); };
+    document.getElementById("ai-tab-chat").onclick = () => { state.aiTab = "chat"; renderGuruAiProPage(container); };
+    document.getElementById("ai-tab-tts").onclick = () => { state.aiTab = "tts"; renderGuruAiProPage(container); };
 
-      if (isChat) {
-        const box = document.getElementById("ai-chat-history");
-        if (box) box.scrollTop = box.scrollHeight;
-        modalSheet.querySelectorAll("[data-ai-tpl]").forEach((ch) => {
-          ch.onclick = () => { document.getElementById("ai-chat-input").value = ch.dataset.aiTpl; };
-        });
-        modalSheet.querySelectorAll("[data-ai-copy]").forEach((b) => {
-          b.onclick = () => {
-            const txt = state.aiChatMessages[parseInt(b.dataset.aiCopy, 10)].text;
-            if (navigator.clipboard) navigator.clipboard.writeText(txt);
-            showToast("Teks disalin!", "success");
-          };
-        });
-        modalSheet.querySelectorAll("[data-ai-tomat]").forEach((b) => {
-          b.onclick = () => {
-            const txt = state.aiChatMessages[parseInt(b.dataset.aiTomat, 10)].text;
-            const sub = state.subjects[0] || { id: "sub_mtk", name: "Matematika" };
-            state.editingMaterial = {
-              id: null, subjectId: sub.id, subjectName: sub.name,
-              title: "Materi dari AI Pro", targetClass: state.user.waliKelas || state.classes[0] || "8A",
-              contentHtml: `<p>${esc(txt).replace(/\n/g, "<br/>")}</p>`, status: "draft"
-            };
-            state.tab = "materials";
-            state.materialStep = "editor";
-            closeModal();
-            renderGuruShell();
-            showToast("Hasil AI dimuat ke lembar Buat Materi!", "success");
-          };
-        });
-        modalSheet.querySelectorAll("[data-ai-toquiz]").forEach((b) => {
-          b.onclick = () => {
-            const txt = state.aiChatMessages[parseInt(b.dataset.aiToquiz, 10)].text;
-            const sub = state.subjects[0] || { id: "sub_mtk", name: "Matematika" };
-            state.editingQuiz = {
-              id: null, subjectId: sub.id, subjectName: sub.name,
-              title: "Paket Soal dari AI Pro", targetClass: state.user.waliKelas || state.classes[0] || "8A",
-              durationHours: 8, latePenaltyScore: 0,
-              descriptionHtml: "<p>Kerjakan soal berikut dengan teliti.</p>",
-              questions: [],
-              wordSheetHtml: txt.split(/\r?\n/).filter((l) => l.trim()).map((l) => `<p>${esc(l)}</p>`).join(""),
-              status: "draft"
-            };
-            state.tab = "quizzes";
-            state.quizInputMode = "word";
-            state.quizStep = "editor";
-            closeModal();
-            renderGuruShell();
-            showToast("Hasil AI dimuat ke 1 Lembar Word Soal!", "success");
-          };
-        });
+    if (isChat) {
+      const box = document.getElementById("ai-chat-history");
+      if (box) box.scrollTop = box.scrollHeight;
+      const clrBtn = document.getElementById("btn-ai-clear");
+      if (clrBtn) clrBtn.onclick = () => { state.aiChatMessages = []; renderGuruAiProPage(container); };
 
-        document.getElementById("ai-chat-form").onsubmit = async (ev) => {
-          ev.preventDefault();
-          const inp = document.getElementById("ai-chat-input");
-          const prompt = inp.value.trim();
-          if (!prompt || state.aiBusy) return;
-          state.aiChatMessages.push({ role: "user", text: prompt });
-          state.aiBusy = true;
-          renderAiModalBody();
-          try {
-            const reply = await window.KelasKitaAI.chat(cfg.apiKey, state.aiChatMessages.slice(0, -1), prompt);
-            state.aiChatMessages.push({ role: "assistant", text: reply });
-          } catch (err) {
-            state.aiChatMessages.push({ role: "assistant", text: "⚠️ Gagal: " + err.message });
-          }
-          state.aiBusy = false;
-          renderAiModalBody();
+      container.querySelectorAll("[data-ai-tpl]").forEach((ch) => {
+        ch.onclick = () => { document.getElementById("ai-chat-input").value = ch.dataset.aiTpl; };
+      });
+      container.querySelectorAll("[data-ai-copy]").forEach((b) => {
+        b.onclick = () => {
+          const txt = state.aiChatMessages[parseInt(b.dataset.aiCopy, 10)].text;
+          if (navigator.clipboard) navigator.clipboard.writeText(txt);
+          showToast("Teks disalin!", "success");
         };
-      } else {
-        document.getElementById("btn-gen-tts").onclick = async () => {
-          const text = (document.getElementById("ai-tts-text").value || "").trim();
-          if (!text) { showToast("Isi naskah teks terlebih dahulu!", "error"); return; }
-          const voice = document.getElementById("ai-tts-voice").value;
-          const style = document.getElementById("ai-tts-style").value;
-          state.aiBusy = true;
-          renderAiModalBody();
-          try {
-            const audioUrl = await window.KelasKitaAI.tts(cfg.apiKey, text, voice, style);
-            state.aiAudioUrl = audioUrl;
-            showToast("Audio AI berhasil dibuat!", "success");
-          } catch (err) {
-            showToast("TTS AI gagal: " + err.message, "error");
-          }
-          state.aiBusy = false;
-          renderAiModalBody();
+      });
+      container.querySelectorAll("[data-ai-tomat]").forEach((b) => {
+        b.onclick = () => {
+          const txt = state.aiChatMessages[parseInt(b.dataset.aiTomat, 10)].text;
+          const sub = state.subjects[0] || { id: "sub_mtk", name: "Matematika" };
+          state.editingMaterial = {
+            id: null, subjectId: sub.id, subjectName: sub.name,
+            title: "Materi dari AI Pro", targetClass: state.user.waliKelas || state.classes[0] || "8A",
+            contentHtml: `<p>${esc(txt).replace(/\n/g, "<br/>")}</p>`, status: "draft"
+          };
+          state.tab = "materials";
+          state.materialStep = "editor";
+          renderGuruShell();
+          showToast("Hasil AI dimuat ke lembar Buat Materi!", "success");
         };
-        document.getElementById("btn-offline-tts").onclick = () => {
-          const text = (document.getElementById("ai-tts-text").value || "").trim();
-          if (!text) { showToast("Isi naskah teks terlebih dahulu!", "error"); return; }
-          try {
-            window.KelasKitaAI.speakOffline(text, 1.0);
-            showToast("Membacakan naskah dengan suara offline...", "success");
-          } catch (err) {
-            showToast(err.message, "error");
-          }
+      });
+      container.querySelectorAll("[data-ai-toquiz]").forEach((b) => {
+        b.onclick = () => {
+          const txt = state.aiChatMessages[parseInt(b.dataset.aiToquiz, 10)].text;
+          const sub = state.subjects[0] || { id: "sub_mtk", name: "Matematika" };
+          state.editingQuiz = {
+            id: null, subjectId: sub.id, subjectName: sub.name,
+            title: "Paket Soal dari AI Pro", targetClass: state.user.waliKelas || state.classes[0] || "8A",
+            durationHours: 8, latePenaltyScore: 0,
+            descriptionHtml: "<p>Kerjakan soal berikut dengan teliti.</p>",
+            questions: [],
+            wordSheetHtml: txt.split(/\r?\n/).filter((l) => l.trim()).map((l) => `<p>${esc(l)}</p>`).join(""),
+            status: "draft"
+          };
+          state.tab = "quizzes";
+          state.quizInputMode = "word";
+          state.quizStep = "editor";
+          renderGuruShell();
+          showToast("Hasil AI dimuat ke 1 Lembar Word Soal!", "success");
         };
-      }
-    };
+      });
 
-    renderAiModalBody();
+      document.getElementById("ai-chat-form").onsubmit = async (ev) => {
+        ev.preventDefault();
+        const inp = document.getElementById("ai-chat-input");
+        const prompt = inp.value.trim();
+        if (!prompt || state.aiBusy) return;
+        state.aiChatMessages.push({ role: "user", text: prompt });
+        state.aiBusy = true;
+        renderGuruAiProPage(container);
+        try {
+          const reply = await window.KelasKitaAI.chat(effectiveKey, state.aiChatMessages.slice(0, -1), prompt);
+          state.aiChatMessages.push({ role: "assistant", text: reply });
+        } catch (err) {
+          state.aiChatMessages.push({ role: "assistant", text: "Gagal: " + err.message });
+        }
+        state.aiBusy = false;
+        renderGuruAiProPage(container);
+      };
+    } else {
+      document.getElementById("btn-gen-tts").onclick = async () => {
+        const text = (document.getElementById("ai-tts-text").value || "").trim();
+        if (!text) { showToast("Isi naskah teks terlebih dahulu!", "error"); return; }
+        const voice = document.getElementById("ai-tts-voice").value;
+        const style = document.getElementById("ai-tts-style").value;
+        state.aiBusy = true;
+        renderGuruAiProPage(container);
+        try {
+          const audioUrl = await window.KelasKitaAI.tts(effectiveKey, text, voice, style);
+          state.aiAudioUrl = audioUrl;
+          showToast("Audio AI berhasil dibuat!", "success");
+        } catch (err) {
+          showToast("TTS AI gagal: " + err.message, "error");
+        }
+        state.aiBusy = false;
+        renderGuruAiProPage(container);
+      };
+      document.getElementById("btn-offline-tts").onclick = () => {
+        const text = (document.getElementById("ai-tts-text").value || "").trim();
+        if (!text) { showToast("Isi naskah teks terlebih dahulu!", "error"); return; }
+        try {
+          window.KelasKitaAI.speakOffline(text, 1.0);
+          showToast("Membacakan naskah dengan suara offline...", "success");
+        } catch (err) {
+          showToast(err.message, "error");
+        }
+      };
+    }
   }
 
   function renderAvatarHtml(photoUrl, fallbackEmoji) {
@@ -1581,7 +1708,7 @@
     `;
 
     const proBtn = document.getElementById("btn-guru-ai-pro");
-    if (proBtn) proBtn.onclick = () => { isPro ? openGuruAiStudioModal() : openGuruProOfferModal(); };
+    if (proBtn) proBtn.onclick = () => { state.tab = "ai_pro"; renderGuruShell(); };
     document.getElementById("btn-open-about").onclick = openAboutModal;
     document.getElementById("btn-open-notifs").onclick = openNotificationDrawerModal;
     document.querySelectorAll(".bottom-nav .nav-item").forEach((btn) => {
@@ -1595,6 +1722,7 @@
 
     const container = document.getElementById("guru-main");
     if (state.tab === "home") renderGuruHome(container);
+    else if (state.tab === "ai_pro") renderGuruAiProPage(container);
     else if (state.tab === "materials") renderGuruMaterials(container);
     else if (state.tab === "quizzes") renderGuruQuizzes(container);
     else if (state.tab === "monitor") renderGuruMonitor(container);
@@ -1665,6 +1793,7 @@
 
     const aiEnabled = !!(state.aiProConfig && state.aiProConfig.enabled);
     const isPro = isGuruProActive(state.user);
+    const pr = calcProPricing(state.aiProConfig || {});
 
     container.innerHTML = `
       ${renderUpdateBannerHtml()}
@@ -1674,10 +1803,10 @@
         <div class="card" style="background:linear-gradient(135deg,#FFFBEB,#FEF3C7);border-color:#FCD34D;">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
             <div>
-              <div style="font-weight:900;color:#92400E;font-size:14px;">👑 Upgrade ke Guru PRO (AI Chat &amp; TTS)</div>
-              <div style="font-size:11.5px;color:#78350F;">Buat materi, 10 soal &amp; suara narasi AI otomatis! Harga: <b>${esc(state.aiProConfig.price || "")}</b></div>
+              <div style="font-weight:900;color:#92400E;font-size:13.5px;">👑 Upgrade Guru PRO (AI + Notif · Diskon ${pr.discPct}%!)</div>
+              <div style="font-size:11.5px;color:#78350F;">Bundel AI &amp; Notifikasi hanya <b>${formatRupiah(pr.bundlePrice)}</b> (Normal ${formatRupiah(pr.normalTotal)})!</div>
             </div>
-            <button type="button" class="btn btn-xs btn-warning" id="btn-home-pro-offer">Upgrade</button>
+            <button type="button" class="btn btn-xs btn-warning" id="btn-home-pro-offer">Lihat Paket</button>
           </div>
         </div>
       ` : ""}
@@ -1743,7 +1872,7 @@
     mountPromoSlider("guru-promo-slider", guruSlides);
     bindUpdateButtons(container);
     const homeProBtn = document.getElementById("btn-home-pro-offer");
-    if (homeProBtn) homeProBtn.onclick = openGuruProOfferModal;
+    if (homeProBtn) homeProBtn.onclick = () => { state.tab = "ai_pro"; renderGuruShell(); };
 
     container.querySelectorAll("[data-guru-approve]").forEach((btn) => {
       btn.onclick = async () => {
@@ -2170,15 +2299,20 @@
       status: "sent",
       sentAt: DB.nowISO()
     });
-    await DB.sendClassNotification({
-      targetClass: material.targetClass,
-      type: "material",
-      title: `📘 Materi Baru: ${material.subjectName}`,
-      body: `${material.teacherName} mengirim materi "${material.title}" khusus kelas ${material.targetClass}.`,
-      refId: material.id,
-      senderName: material.teacherName
-    });
-    showToast(`Materi terkirim ke seluruh siswa Kelas ${material.targetClass} (+Notifikasi)!`, "success");
+    const proFeatureActive = !!(state.aiProConfig && state.aiProConfig.enabled);
+    if (!proFeatureActive || hasGuruProNotif(state.user)) {
+      await DB.sendClassNotification({
+        targetClass: material.targetClass,
+        type: "material",
+        title: `📘 Materi Baru: ${material.subjectName}`,
+        body: `${material.teacherName} mengirim materi "${material.title}" khusus kelas ${material.targetClass}.`,
+        refId: material.id,
+        senderName: material.teacherName
+      });
+      showToast(`Materi terkirim ke Kelas ${material.targetClass} (+Notifikasi Push Siswa)!`, "success");
+    } else {
+      showToast(`Materi terkirim ke Kelas ${material.targetClass}. Aktifkan PRO Notifikasi / Bundel 60% agar siswa menerima notifikasi push otomatis!`, "success");
+    }
     return updated;
   }
 
@@ -2710,15 +2844,20 @@
       sentAt: DB.nowISO(),
       deadlineAt
     });
-    await DB.sendClassNotification({
-      targetClass: quiz.targetClass,
-      type: "quiz",
-      title: `📝 Soal Baru (${quiz.durationLabel || quiz.durationHours + " Jam"}): ${quiz.subjectName}`,
-      body: `${quiz.teacherName} mengirim soal "${quiz.title}" untuk kelas ${quiz.targetClass}. Kerjakan sebelum batas waktu berakhir!`,
-      refId: quiz.id,
-      senderName: quiz.teacherName
-    });
-    showToast(`Soal terkirim ke Kelas ${quiz.targetClass} (+Notifikasi & Batas Waktu aktif)!`, "success");
+    const proFeatureActive = !!(state.aiProConfig && state.aiProConfig.enabled);
+    if (!proFeatureActive || hasGuruProNotif(state.user)) {
+      await DB.sendClassNotification({
+        targetClass: quiz.targetClass,
+        type: "quiz",
+        title: `📝 Soal Baru (${quiz.durationLabel || quiz.durationHours + " Jam"}): ${quiz.subjectName}`,
+        body: `${quiz.teacherName} mengirim soal "${quiz.title}" untuk kelas ${quiz.targetClass}. Kerjakan sebelum batas waktu berakhir!`,
+        refId: quiz.id,
+        senderName: quiz.teacherName
+      });
+      showToast(`Soal terkirim ke Kelas ${quiz.targetClass} (+Notifikasi Push & Batas Waktu aktif)!`, "success");
+    } else {
+      showToast(`Soal terkirim ke Kelas ${quiz.targetClass}. Aktifkan PRO Notifikasi / Bundel 60% agar siswa menerima notifikasi push otomatis!`, "success");
+    }
     return updated;
   }
 
@@ -3976,6 +4115,12 @@
             Terdaftar pada: ${formatDateTime(user.createdAt)}${user.authEmail ? `<br/>Email Auth: <code>${esc(user.authEmail)}</code>` : ""}
           </div>
         </div>
+        ${isGuru ? `
+          <div class="form-group">
+            <label class="form-label">🔑 API Key Gemini Khusus Guru Ini (Opsional)</label>
+            <input type="text" class="form-control" id="dud-apikey" value="${esc(user.customApiKey || "")}" placeholder="Kosongkan untuk pakai API Key Global" />
+          </div>
+        ` : ""}
         <div class="form-group">
           <label class="form-label">Status Akun &amp; Hak Akses</label>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
@@ -4014,6 +4159,8 @@
       };
       if (isGuru) {
         patch.waliKelas = document.getElementById("dud-kelas").value.trim().toUpperCase();
+        const keyEl = document.getElementById("dud-apikey");
+        if (keyEl) patch.customApiKey = keyEl.value.trim();
         const proChk = document.getElementById("dud-ispro");
         if (proChk) {
           const wantPro = !!proChk.checked;
@@ -4431,7 +4578,8 @@
         b.onclick = () => showConfirmModal("Hapus paket soal ini?", async () => { await DB.deleteDoc("quizzes", b.dataset.devDelQuiz); showToast("Soal dihapus."); }, "Hapus Soal");
       });
     } else if (state.devTab === "ai_theme") {
-      const aiCfg = state.aiProConfig || { enabled: false, apiKey: "", price: "Rp 25.000 / bulan", paymentInfo: "" };
+      const aiCfg = state.aiProConfig || { enabled: false, apiKey: "", priceAi: 100000, priceNotif: 75000, bundleDiscountPct: 60, paymentInfo: "" };
+      const pr = calcProPricing(aiCfg);
       const th = state.appThemes || {
         guru: { primary: "#1D4ED8", primaryDark: "#1E3A8A", appTitle: "KelasKita Guru", welcomeBanner: "" },
         siswa: { primary: "#059669", primaryDark: "#065F46", appTitle: "KelasKita Siswa", welcomeBanner: "" },
@@ -4478,29 +4626,42 @@
 
       container.innerHTML = `
         <div class="card">
-          <h4 class="card-title" style="margin-bottom:6px;">✨ Pengaturan AI PRO Khusus Guru (Chat &amp; TTS)</h4>
+          <h4 class="card-title" style="margin-bottom:6px;">✨ Pengaturan PRO Guru (AI Chat/TTS, Notif &amp; Bundel Diskon 60%)</h4>
           <p style="font-size:12px;color:var(--text-muted);margin-top:0;">
-            Cukup aktifkan &amp; masukkan Gemini API Key, maka ikon penawaran <b>👑 PRO</b> otomatis muncul di aplikasi Guru.
+            API Key Global tetap tersedia sebagai cadangan utama. Tiap guru juga bisa diberi <b>API Key sendiri</b> di kartu pelanggan PRO di bawah agar kuota gratis tidak cepat habis.
           </p>
           <form id="dev-ai-form">
             <div class="form-group">
               <label style="display:flex;align-items:center;gap:8px;font-weight:800;font-size:13px;cursor:pointer;">
-                <input type="checkbox" id="dai-enabled" ${aiCfg.enabled ? "checked" : ""} /> Aktifkan Fitur AI PRO untuk Aplikasi Guru
+                <input type="checkbox" id="dai-enabled" ${aiCfg.enabled ? "checked" : ""} /> Aktifkan Fitur PRO (AI &amp; Notifikasi Siswa) di Aplikasi Guru
               </label>
             </div>
             <div class="form-group">
-              <label class="form-label">Gemini API Key *</label>
-              <input type="password" class="form-control" id="dai-key" value="${esc(aiCfg.apiKey || "")}" placeholder="Tempel Gemini API Key (AIza...)" />
+              <label class="form-label">🌐 Gemini API Key Global (Cadangan Semua Guru)</label>
+              <input type="password" class="form-control" id="dai-key" value="${esc(aiCfg.apiKey || "")}" placeholder="Tempel Gemini API Key Global (AIza...)" />
+            </div>
+            <div class="form-row">
+              <div class="form-group">
+                <label class="form-label">Harga Paket PRO AI (Rp)</label>
+                <input type="number" class="form-control" id="dai-price-ai" value="${pr.priceAi}" min="0" step="1000" />
+              </div>
+              <div class="form-group">
+                <label class="form-label">Harga PRO Notifikasi (Rp)</label>
+                <input type="number" class="form-control" id="dai-price-notif" value="${pr.priceNotif}" min="0" step="1000" />
+              </div>
             </div>
             <div class="form-group">
-              <label class="form-label">Harga Paket Guru PRO *</label>
-              <input type="text" class="form-control" id="dai-price" value="${esc(aiCfg.price || "Rp 25.000 / bulan")}" placeholder="Contoh: Rp 25.000 / bulan" />
+              <label class="form-label">Diskon Paket Bundel (AI + Notif) dalam %</label>
+              <input type="number" class="form-control" id="dai-disc" value="${pr.discPct}" min="0" max="95" />
+              <div style="font-size:11.5px;color:var(--emerald);font-weight:700;margin-top:4px;">
+                💡 Simulasi Harga Bundel: (${formatRupiah(pr.priceAi)} + ${formatRupiah(pr.priceNotif)}) − Diskon ${pr.discPct}% = <b>${formatRupiah(pr.bundlePrice)}</b> (Hemat ${formatRupiah(pr.savedAmount)})
+              </div>
             </div>
             <div class="form-group">
               <label class="form-label">Info Pembayaran / Kontak Aktivasi</label>
               <textarea class="form-control" id="dai-pay" placeholder="Nomor WhatsApp / Rekening untuk upgrade Pro">${esc(aiCfg.paymentInfo || "")}</textarea>
             </div>
-            <button type="submit" class="btn btn-warning btn-block">💾 Simpan Pengaturan AI PRO</button>
+            <button type="submit" class="btn btn-warning btn-block">💾 Simpan Pengaturan PRO &amp; Harga</button>
           </form>
         </div>
 
@@ -4526,7 +4687,8 @@
                 <div class="item-card" style="padding:11px;margin-bottom:8px;">
                   <div class="item-meta">
                     ${badge}
-                    ${g.proDurationLabel ? `<span class="pill pill-blue">${esc(g.proDurationLabel)}</span>` : ""}
+                    <span class="pill pill-purple">${g.proPlan === "notif" ? "🔔 PRO Notif" : (g.proPlan === "ai" ? "✨ PRO AI" : "🔥 Bundel AI+Notif")}</span>
+                    <span class="pill ${g.customApiKey ? "pill-green" : "pill-gray"}">${g.customApiKey ? "🔑 API Key Khusus" : "🌐 API Key Global"}</span>
                   </div>
                   <div style="font-weight:800;font-size:13.5px;">👨‍🏫 ${esc(g.namaLengkap)} <span style="font-weight:500;color:var(--text-muted);">(NISP ${esc(g.nisp)})</span></div>
                   <div style="font-size:11.5px;color:#334155;margin:4px 0 8px;">
@@ -4623,11 +4785,14 @@
         const saved = await DB.saveAiProConfig({
           enabled: document.getElementById("dai-enabled").checked,
           apiKey: document.getElementById("dai-key").value,
-          price: document.getElementById("dai-price").value,
+          priceAi: document.getElementById("dai-price-ai").value,
+          priceNotif: document.getElementById("dai-price-notif").value,
+          bundleDiscountPct: document.getElementById("dai-disc").value,
           paymentInfo: document.getElementById("dai-pay").value
         });
         state.aiProConfig = saved;
-        showToast("Pengaturan AI PRO berhasil disimpan!", "success");
+        showToast("Pengaturan PRO, Harga & Diskon Bundel disimpan!", "success");
+        renderDeveloperShell();
       };
 
       document.getElementById("dev-themes-form").onsubmit = async (ev) => {

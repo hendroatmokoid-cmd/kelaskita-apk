@@ -1,0 +1,24 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Latar Hijau Zamrud Khusus Aplikasi Siswa -->
+    <path
+        android:fillColor="#059669"
+        android:pathData="M0,0h108v108h-108z" />
+    <path
+        android:fillColor="#065F46"
+        android:pathData="M0,64L108,44L108,108L0,108Z" />
+    <!-- Buku Terbuka Belajar -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M52,40C44,36 33,35 24,38v36c9,-3 20,-2 28,2V40z" />
+    <path
+        android:fillColor="#ECFDF5"
+        android:pathData="M56,40c8,-4 19,-5 28,-2v36c-9,-3 -20,-2 -28,2V40z" />
+    <!-- Bintang Prestasi Emas di Atas Buku -->
+    <path
+        android:fillColor="#FACC15"
+        android:pathData="M54,18l3.5,7.2l7.9,1.1l-5.7,5.5l1.3,7.9L54,36l-7,3.7l1.3,-7.9l-5.7,-5.5l7.9,-1.1z" />
+</vector>
