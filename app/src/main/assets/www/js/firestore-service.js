@@ -1526,7 +1526,7 @@
           id: "ai_pro",
           enabled: true,
           apiKey: "",
-          price: "Rp 25.000 / bulan",
+          price: "Rp 100.000 / bulan",
           paymentInfo: "Hubungi Developer (Hendro Atmoko) untuk aktivasi akun Guru Pro."
         }
       ];
