@@ -12,17 +12,23 @@
   const notifBanner = document.getElementById("android-notif-banner");
 
   const urlParams = new URLSearchParams(window.location.search);
-  const DEVICE_SLOT = urlParams.get("device") || "main";
-  const SESSION_KEY = "kelaskita_session_" + DEVICE_SLOT;
+  const rawAppParam = (urlParams.get("app") || urlParams.get("role") || "guru").toLowerCase();
+  const APP_MODE = ["guru", "siswa", "developer"].includes(rawAppParam) ? rawAppParam : "guru";
+  const DEVICE_SLOT = urlParams.get("device") || APP_MODE;
+  const SESSION_KEY = "kelaskita_session_" + APP_MODE + "_" + DEVICE_SLOT;
+  const PENDING_APPROVAL_KEY = "kelaskita_pending_approval_" + APP_MODE;
   let activeUnsubs = [];
+  let approvalUnsub = null;
+  let promoSlideTimer = null;
 
   // State global aplikasi
   const state = {
     user: null,
     dbMode: "local",
-    // Auth UI
-    authRole: urlParams.get("role") === "siswa" ? "siswa" : "guru", // "guru" | "siswa" (Developer TIDAK ditampilkan di halaman login!)
+    // Auth UI (dikunci sesuai aplikasi: guru / siswa / developer)
+    authRole: APP_MODE,
     authMode: "login", // "login" | "register"
+    pendingApprovalBanner: null,
     logoTapCount: 0,
     logoTapTimer: null,
     // Data tersinkronisasi dari Firestore
@@ -30,6 +36,8 @@
     allowedIds: [],
     schoolHeader: null,
     appVersionConfig: null,
+    appThemes: null,
+    aiProConfig: null,
     subjects: [],
     materials: [],
     quizzes: [],
@@ -37,6 +45,13 @@
     quizSubmissions: [],
     notifications: [],
     classes: [],
+    // AI Studio Guru Pro
+    aiTab: "chat",
+    aiChatMessages: [],
+    aiBusy: false,
+    aiAudioUrl: null,
+    // Developer sub-tab tambahan
+    devUsersSubTab: "biodata",
     // Navigasi
     tab: "home",
     monitorSubTab: "materials",
@@ -209,14 +224,327 @@
   });
 
   const APP_INFO = {
-    name: "KelasKita",
-    version: "1.3.0",
+    name: APP_MODE === "guru" ? "KelasKita Guru" : (APP_MODE === "siswa" ? "KelasKita Siswa" : "KelasKita Developer"),
+    version: "2.0.0",
     creator: "Hendro Atmoko",
     address: "Kemasan RT 02 RW 03",
     postalCode: "57555",
     regency: "Sukoharjo",
     facebook: "https://www.facebook.com/hendroatmoko.official"
   };
+
+  const THEME_PRESETS = [
+    { name: "Biru Klasik", primary: "#1D4ED8", dark: "#1E3A8A" },
+    { name: "Hijau Zamrud", primary: "#059669", dark: "#065F46" },
+    { name: "Ungu Royal", primary: "#7C3AED", dark: "#4C1D95" },
+    { name: "Merah Marun", primary: "#DC2626", dark: "#991B1B" },
+    { name: "Tosca Modern", primary: "#0891B2", dark: "#155E75" },
+    { name: "Oranye Senja", primary: "#EA580C", dark: "#9A3412" },
+    { name: "Abu Gelap", primary: "#334155", dark: "#0F172A" }
+  ];
+
+  function applyAppTheme() {
+    const defaults = {
+      guru: { primary: "#1D4ED8", primaryDark: "#1E3A8A", appTitle: "KelasKita Guru", welcomeBanner: "" },
+      siswa: { primary: "#059669", primaryDark: "#065F46", appTitle: "KelasKita Siswa", welcomeBanner: "" },
+      developer: { primary: "#334155", primaryDark: "#0F172A", appTitle: "KelasKita Developer", welcomeBanner: "" }
+    };
+    const t = (state.appThemes && state.appThemes[APP_MODE]) || defaults[APP_MODE] || defaults.guru;
+    const root = document.documentElement.style;
+    root.setProperty("--primary", t.primary || defaults[APP_MODE].primary);
+    root.setProperty("--primary-dark", t.primaryDark || defaults[APP_MODE].primaryDark);
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) metaTheme.setAttribute("content", t.primary || defaults[APP_MODE].primary);
+    document.title = t.appTitle || APP_INFO.name;
+  }
+
+  function renderPromoSliderHtml(sliderId, slides) {
+    if (!slides || !slides.length) return "";
+    return `
+      <div class="promo-slider-wrap" id="${sliderId}">
+        <div class="promo-track">
+          ${slides.map((s, idx) => `
+            <div class="promo-slide ${s.color || "ps-blue"}">
+              <div>
+                <div class="promo-tag">${s.tag}</div>
+                <h3 class="promo-title">${s.title}</h3>
+                <p class="promo-desc">${s.desc}</p>
+              </div>
+              ${s.ctaText ? `<button type="button" class="promo-cta" data-slide-cta="${idx}">${s.ctaText}</button>` : ""}
+            </div>
+          `).join("")}
+        </div>
+        <div class="promo-dots">
+          ${slides.map((_, idx) => `<button type="button" class="promo-dot ${idx === 0 ? "active" : ""}" data-slide-dot="${idx}"></button>`).join("")}
+        </div>
+      </div>
+    `;
+  }
+
+  function mountPromoSlider(sliderId, slides) {
+    clearInterval(promoSlideTimer);
+    const wrap = document.getElementById(sliderId);
+    if (!wrap || !slides || !slides.length) return;
+    const track = wrap.querySelector(".promo-track");
+    const dots = Array.from(wrap.querySelectorAll(".promo-dot"));
+    let cur = 0;
+
+    const goTo = (idx) => {
+      cur = ((idx % slides.length) + slides.length) % slides.length;
+      track.scrollTo({ left: cur * track.clientWidth, behavior: "smooth" });
+      dots.forEach((d, i) => d.classList.toggle("active", i === cur));
+    };
+
+    dots.forEach((d, i) => { d.onclick = () => goTo(i); });
+    wrap.querySelectorAll("[data-slide-cta]").forEach((btn) => {
+      const i = parseInt(btn.dataset.slideCta, 10);
+      btn.onclick = () => { if (slides[i] && slides[i].onClick) slides[i].onClick(); };
+    });
+
+    track.addEventListener("scroll", () => {
+      if (!track.clientWidth) return;
+      const idx = Math.round(track.scrollLeft / track.clientWidth);
+      if (idx !== cur && idx >= 0 && idx < slides.length) {
+        cur = idx;
+        dots.forEach((d, i) => d.classList.toggle("active", i === cur));
+      }
+    });
+
+    promoSlideTimer = setInterval(() => {
+      if (!document.body.contains(wrap)) { clearInterval(promoSlideTimer); return; }
+      goTo(cur + 1);
+    }, 4500);
+  }
+
+  function openGuruProOfferModal() {
+    const cfg = state.aiProConfig || {};
+    const alreadyReq = !!(state.user && state.user.proRequested);
+    openModal(`
+      <div class="card-header">
+        <h3 class="card-title">👑 Upgrade ke KelasKita Guru PRO</h3>
+        <button type="button" class="btn btn-xs btn-outline" id="pro-close">✕</button>
+      </div>
+      <div class="promo-slide ps-amber" style="border-radius:14px;min-height:auto;padding:14px;margin-bottom:12px;">
+        <div class="promo-tag">✨ FITUR AI KHUSUS GURU PRO</div>
+        <h3 class="promo-title">AI Chat Asisten &amp; AI TTS Studio</h3>
+        <p class="promo-desc" style="margin-bottom:0;">
+          • <b>AI Chat Guru:</b> Buat materi pelajaran, RPP &amp; 10 soal otomatis siap kirim!<br/>
+          • <b>AI TTS (Suara Narasi):</b> Ubah teks materi menjadi audio suara profesional (.WAV)!
+        </p>
+      </div>
+      <div class="track-row"><span class="track-sub">Harga Paket Pro</span><b style="color:var(--primary);font-size:15px;">${esc(cfg.price || "Hubungi Developer")}</b></div>
+      <div style="font-size:12.5px;color:#334155;background:#F8FAFC;padding:10px;border-radius:10px;margin:10px 0;">
+        <b>Informasi Aktivasi:</b><br/>${esc(cfg.paymentInfo || "Hubungi Developer untuk aktivasi akun Guru Pro Anda.")}
+      </div>
+      ${alreadyReq
+        ? `<div class="alert-box alert-info" style="margin-bottom:0;">⏳ Permintaan Upgrade Pro Anda sudah dikirim ke Developer. Mohon tunggu aktivasi!</div>`
+        : `<button type="button" class="btn btn-warning btn-block" id="btn-req-pro-now">🚀 Ajukan Upgrade ke Versi Pro</button>`}
+    `);
+    document.getElementById("pro-close").onclick = closeModal;
+    const reqBtn = document.getElementById("btn-req-pro-now");
+    if (reqBtn) {
+      reqBtn.onclick = async () => {
+        await DB.requestGuruProUpgrade(state.user);
+        state.user.proRequested = true;
+        closeModal();
+        showToast("Permintaan Upgrade Pro dikirim ke Developer!", "success");
+      };
+    }
+  }
+
+  function openGuruAiStudioModal() {
+    const cfg = state.aiProConfig || {};
+    if (!cfg.enabled || !cfg.apiKey) {
+      showToast("Fitur AI Pro belum diaktifkan atau API Key belum diisi Developer.", "error");
+      return;
+    }
+    if (!state.user || !state.user.isPro) {
+      openGuruProOfferModal();
+      return;
+    }
+
+    const renderAiModalBody = () => {
+      const isChat = state.aiTab === "chat";
+      openModal(`
+        <div class="card-header">
+          <h3 class="card-title">✨ Studio AI Guru PRO</h3>
+          <button type="button" class="btn btn-xs btn-outline" id="ai-close">✕</button>
+        </div>
+        <div class="subtabs">
+          <button type="button" class="subtab-btn ${isChat ? "active" : ""}" id="ai-tab-chat">💬 AI Chat Guru</button>
+          <button type="button" class="subtab-btn ${!isChat ? "active" : ""}" id="ai-tab-tts">🎙️ AI TTS (Suara)</button>
+        </div>
+
+        ${isChat ? `
+          <div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:8px;">
+            <button type="button" class="demo-chip" data-ai-tpl="Buatkan materi pelajaran Matematika kelas 8 tentang Teorema Pythagoras yang jelas beserta contoh soal.">📘 Materi</button>
+            <button type="button" class="demo-chip" data-ai-tpl="Buatkan 10 soal pilihan ganda IPA kelas 7 beserta pilihan A B C D dan Kunci jawaban siap copy-paste.">📝 10 Soal PG</button>
+            <button type="button" class="demo-chip" data-ai-tpl="Buatkan RPP singkat 1 pertemuan tentang Teks Eksplanasi kelas 8.">📋 RPP</button>
+          </div>
+          <div class="ai-chat-box" id="ai-chat-history">
+            ${state.aiChatMessages.length === 0
+              ? `<div style="text-align:center;color:var(--text-muted);font-size:12px;padding:18px;">Halo ${esc(state.user.namaLengkap)}! Tanyakan apa saja atau minta buatkan materi &amp; 10 soal otomatis.</div>`
+              : state.aiChatMessages.map((m, i) => `
+                <div class="ai-msg ${m.role === "user" ? "ai-msg-user" : "ai-msg-bot"}">
+                  ${esc(m.text)}
+                  ${m.role === "assistant" ? `
+                    <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:8px;padding-top:6px;border-top:1px solid #E2E8F0;">
+                      <button type="button" class="btn btn-xs btn-soft" data-ai-copy="${i}">📋 Salin</button>
+                      <button type="button" class="btn btn-xs btn-primary" data-ai-tomat="${i}">📘 Ke Materi</button>
+                      <button type="button" class="btn btn-xs btn-purple" data-ai-toquiz="${i}">📝 Ke 1 Lembar Soal</button>
+                    </div>
+                  ` : ""}
+                </div>
+              `).join("")}
+            ${state.aiBusy ? `<div class="ai-msg ai-msg-bot">⏳ Sedang menyusun jawaban AI...</div>` : ""}
+          </div>
+          <form id="ai-chat-form" style="display:flex;gap:6px;">
+            <input type="text" class="form-control" id="ai-chat-input" placeholder="Tulis perintah untuk AI Guru..." required ${state.aiBusy ? "disabled" : ""} />
+            <button type="submit" class="btn btn-primary btn-sm" ${state.aiBusy ? "disabled" : ""}>Kirim</button>
+          </form>
+        ` : `
+          <div class="form-group">
+            <label class="form-label">Naskah Materi / Narasi yang Akan Dibacakan AI *</label>
+            <textarea class="form-control" id="ai-tts-text" rows="4" placeholder="Ketik atau tempel naskah penjelasan materi untuk diubah menjadi suara narasi..."></textarea>
+          </div>
+          <div class="form-row">
+            <div class="form-group">
+              <label class="form-label">Karakter Suara AI</label>
+              <select class="form-control" id="ai-tts-voice">
+                ${(window.KelasKitaAI ? window.KelasKitaAI.VOICES : []).map((v) => `<option value="${v.id}">${esc(v.label)}</option>`).join("")}
+              </select>
+            </div>
+            <div class="form-group">
+              <label class="form-label">Gaya Bicara</label>
+              <select class="form-control" id="ai-tts-style">
+                <option value="ramah, jelas, dan edukatif seperti guru mengajar">Ramah &amp; Edukatif</option>
+                <option value="tegas, formal, dan berwibawa">Tegas &amp; Formal</option>
+                <option value="ceria dan penuh semangat untuk siswa">Ceria &amp; Semangat</option>
+                <option value="pelan, tenang, dan mudah dicatat siswa">Pelan &amp; Jelas</option>
+              </select>
+            </div>
+          </div>
+          <div class="btn-row" style="margin-bottom:10px;">
+            <button type="button" class="btn btn-primary btn-sm" id="btn-gen-tts" ${state.aiBusy ? "disabled" : ""}>
+              ${state.aiBusy ? "⏳ Membuat Audio AI..." : "🎙️ Buat Audio AI (WAV)"}
+            </button>
+            <button type="button" class="btn btn-outline btn-sm" id="btn-offline-tts">🔊 Baca Cepat (Offline)</button>
+          </div>
+          ${state.aiAudioUrl ? `
+            <div class="card" style="background:#F8FAFC;margin-bottom:0;">
+              <div style="font-size:12px;font-weight:700;margin-bottom:6px;">🎧 Hasil Audio Narasi AI:</div>
+              <audio controls src="${state.aiAudioUrl}" style="width:100%;margin-bottom:8px;"></audio>
+              <a href="${state.aiAudioUrl}" download="KelasKita-Narasi-AI.wav" class="btn btn-success btn-xs btn-block" style="text-decoration:none;">⬇️ Unduh Audio (.WAV)</a>
+            </div>
+          ` : ""}
+        `}
+      `);
+
+      document.getElementById("ai-close").onclick = closeModal;
+      document.getElementById("ai-tab-chat").onclick = () => { state.aiTab = "chat"; renderAiModalBody(); };
+      document.getElementById("ai-tab-tts").onclick = () => { state.aiTab = "tts"; renderAiModalBody(); };
+
+      if (isChat) {
+        const box = document.getElementById("ai-chat-history");
+        if (box) box.scrollTop = box.scrollHeight;
+        modalSheet.querySelectorAll("[data-ai-tpl]").forEach((ch) => {
+          ch.onclick = () => { document.getElementById("ai-chat-input").value = ch.dataset.aiTpl; };
+        });
+        modalSheet.querySelectorAll("[data-ai-copy]").forEach((b) => {
+          b.onclick = () => {
+            const txt = state.aiChatMessages[parseInt(b.dataset.aiCopy, 10)].text;
+            if (navigator.clipboard) navigator.clipboard.writeText(txt);
+            showToast("Teks disalin!", "success");
+          };
+        });
+        modalSheet.querySelectorAll("[data-ai-tomat]").forEach((b) => {
+          b.onclick = () => {
+            const txt = state.aiChatMessages[parseInt(b.dataset.aiTomat, 10)].text;
+            const sub = state.subjects[0] || { id: "sub_mtk", name: "Matematika" };
+            state.editingMaterial = {
+              id: null, subjectId: sub.id, subjectName: sub.name,
+              title: "Materi dari AI Pro", targetClass: state.user.waliKelas || state.classes[0] || "8A",
+              contentHtml: `<p>${esc(txt).replace(/\n/g, "<br/>")}</p>`, status: "draft"
+            };
+            state.tab = "materials";
+            state.materialStep = "editor";
+            closeModal();
+            renderGuruShell();
+            showToast("Hasil AI dimuat ke lembar Buat Materi!", "success");
+          };
+        });
+        modalSheet.querySelectorAll("[data-ai-toquiz]").forEach((b) => {
+          b.onclick = () => {
+            const txt = state.aiChatMessages[parseInt(b.dataset.aiToquiz, 10)].text;
+            const sub = state.subjects[0] || { id: "sub_mtk", name: "Matematika" };
+            state.editingQuiz = {
+              id: null, subjectId: sub.id, subjectName: sub.name,
+              title: "Paket Soal dari AI Pro", targetClass: state.user.waliKelas || state.classes[0] || "8A",
+              durationHours: 8, latePenaltyScore: 0,
+              descriptionHtml: "<p>Kerjakan soal berikut dengan teliti.</p>",
+              questions: [],
+              wordSheetHtml: txt.split(/\r?\n/).filter((l) => l.trim()).map((l) => `<p>${esc(l)}</p>`).join(""),
+              status: "draft"
+            };
+            state.tab = "quizzes";
+            state.quizInputMode = "word";
+            state.quizStep = "editor";
+            closeModal();
+            renderGuruShell();
+            showToast("Hasil AI dimuat ke 1 Lembar Word Soal!", "success");
+          };
+        });
+
+        document.getElementById("ai-chat-form").onsubmit = async (ev) => {
+          ev.preventDefault();
+          const inp = document.getElementById("ai-chat-input");
+          const prompt = inp.value.trim();
+          if (!prompt || state.aiBusy) return;
+          state.aiChatMessages.push({ role: "user", text: prompt });
+          state.aiBusy = true;
+          renderAiModalBody();
+          try {
+            const reply = await window.KelasKitaAI.chat(cfg.apiKey, state.aiChatMessages.slice(0, -1), prompt);
+            state.aiChatMessages.push({ role: "assistant", text: reply });
+          } catch (err) {
+            state.aiChatMessages.push({ role: "assistant", text: "⚠️ Gagal: " + err.message });
+          }
+          state.aiBusy = false;
+          renderAiModalBody();
+        };
+      } else {
+        document.getElementById("btn-gen-tts").onclick = async () => {
+          const text = (document.getElementById("ai-tts-text").value || "").trim();
+          if (!text) { showToast("Isi naskah teks terlebih dahulu!", "error"); return; }
+          const voice = document.getElementById("ai-tts-voice").value;
+          const style = document.getElementById("ai-tts-style").value;
+          state.aiBusy = true;
+          renderAiModalBody();
+          try {
+            const audioUrl = await window.KelasKitaAI.tts(cfg.apiKey, text, voice, style);
+            state.aiAudioUrl = audioUrl;
+            showToast("Audio AI berhasil dibuat!", "success");
+          } catch (err) {
+            showToast("TTS AI gagal: " + err.message, "error");
+          }
+          state.aiBusy = false;
+          renderAiModalBody();
+        };
+        document.getElementById("btn-offline-tts").onclick = () => {
+          const text = (document.getElementById("ai-tts-text").value || "").trim();
+          if (!text) { showToast("Isi naskah teks terlebih dahulu!", "error"); return; }
+          try {
+            window.KelasKitaAI.speakOffline(text, 1.0);
+            showToast("Membacakan naskah dengan suara offline...", "success");
+          } catch (err) {
+            showToast(err.message, "error");
+          }
+        };
+      }
+    };
+
+    renderAiModalBody();
+  }
 
   function renderAvatarHtml(photoUrl, fallbackEmoji) {
     if (photoUrl && String(photoUrl).startsWith("data:image/")) {
@@ -233,14 +561,19 @@
 
   function triggerAppUpdateDownload() {
     const cfg = state.appVersionConfig;
-    if (!cfg || !cfg.downloadUrl) {
+    const targetUrl = cfg && (
+      APP_MODE === "guru" ? (cfg.downloadUrlGuru || cfg.downloadUrl)
+      : (APP_MODE === "developer" ? (cfg.downloadUrlDeveloper || cfg.downloadUrl)
+      : (cfg.downloadUrlSiswa || cfg.downloadUrl))
+    );
+    if (!targetUrl) {
       showToast("URL unduh pembaruan belum diatur Developer.", "error");
       return;
     }
     if (window.AndroidBridge && typeof window.AndroidBridge.downloadAndInstallUpdate === "function") {
-      window.AndroidBridge.downloadAndInstallUpdate(cfg.downloadUrl, cfg.latestVersion || "baru");
+      window.AndroidBridge.downloadAndInstallUpdate(targetUrl, cfg.latestVersion || "baru");
     } else {
-      window.open(cfg.downloadUrl, "_blank", "noopener");
+      window.open(targetUrl, "_blank", "noopener");
     }
   }
 
@@ -532,6 +865,7 @@
     return state.notifications
       .filter((n) => {
         if (n.targetUserId && n.targetUserId === state.user.id) return true;
+        if (state.user.role === "guru" && n.targetUserId === "ROLE_GURU") return true;
         if (state.user.role === "siswa" && n.targetClass && n.targetClass.toUpperCase() === (state.user.kelas || "").toUpperCase()) {
           return true;
         }
@@ -694,8 +1028,27 @@
       state.notifications = Array.from(map.values());
     };
 
+    const syncAppConfigDocs = (docs) => {
+      state.appVersionConfig = docs.find((d) => d.id === "version") || state.appVersionConfig;
+      state.appThemes = docs.find((d) => d.id === "themes") || state.appThemes;
+      state.aiProConfig = docs.find((d) => d.id === "ai_pro") || state.aiProConfig;
+      applyAppTheme();
+    };
+
     const onUpdate = async () => {
       state.classes = await DB.getAllClasses(state.users);
+      // Cek real-time jika akun yang sedang login di-suspend atau di-upgrade Pro
+      if (state.user && state.user.role !== "developer") {
+        const freshSelf = state.users.find((u) => u.id === state.user.id);
+        if (freshSelf) {
+          if (freshSelf.suspended) {
+            showToast("Akun Anda telah ditangguhkan oleh Developer.", "error");
+            await logout();
+            return;
+          }
+          state.user = { ...state.user, ...freshSelf };
+        }
+      }
       if (!initialDone) return;
       checkIncomingNotifications();
       if (!isEditingActive()) render();
@@ -705,29 +1058,36 @@
     if (state.user.role === "siswa") {
       const myClass = (state.user.kelas || "").toUpperCase();
       activeUnsubs = [
-        // Hanya teman satu kelas (untuk Menu Prestasi) -> tetap hemat kuota Spark!
         DB.subscribeWhere("users", "kelas", myClass, (docs) => { state.users = docs.length ? docs : [state.user]; onUpdate(); }),
         DB.subscribeWhere("materials", "targetClass", myClass, (docs) => { state.materials = docs; onUpdate(); }),
         DB.subscribeWhere("quizzes", "targetClass", myClass, (docs) => { state.quizzes = docs; onUpdate(); }),
         DB.subscribeWhere("material_logs", "studentId", state.user.id, (docs) => { state.materialLogs = docs; onUpdate(); }),
-        // Nilai satu kelas (untuk Menu Prestasi & rekap milik sendiri)
         DB.subscribeWhere("quiz_submissions", "targetClass", myClass, (docs) => { state.quizSubmissions = docs; onUpdate(); }),
         DB.subscribeWhere("notifications", "targetClass", myClass, (docs) => { notifClassDocs = docs; mergeNotifications(); onUpdate(); }),
         DB.subscribeWhere("notifications", "targetUserId", state.user.id, (docs) => { notifUserDocs = docs; mergeNotifications(); onUpdate(); }),
         DB.subscribe("settings", (docs) => { state.schoolHeader = docs.find((d) => d.id === "school_header") || null; onUpdate(); }),
-        DB.subscribe("app_config", (docs) => { state.appVersionConfig = docs.find((d) => d.id === "version") || null; onUpdate(); })
+        DB.subscribe("app_config", (docs) => { syncAppConfigDocs(docs); onUpdate(); })
       ];
     } else if (state.user.role === "guru") {
+      let guruRoleNotifs = [];
+      let guruOwnNotifs = [];
+      const mergeGuruNotifs = () => {
+        const map = new Map();
+        guruRoleNotifs.forEach((d) => map.set(d.id, d));
+        guruOwnNotifs.forEach((d) => map.set(d.id, d));
+        state.notifications = Array.from(map.values());
+      };
       activeUnsubs = [
-        DB.subscribeWhere("users", "role", "siswa", (docs) => { state.users = docs; onUpdate(); }),
+        DB.subscribe("users", (docs) => { state.users = docs; onUpdate(); }),
         DB.subscribe("subjects", (docs) => { state.subjects = docs; onUpdate(); }),
         DB.subscribeWhere("materials", "teacherId", state.user.id, (docs) => { state.materials = docs; onUpdate(); }),
         DB.subscribeWhere("quizzes", "teacherId", state.user.id, (docs) => { state.quizzes = docs; onUpdate(); }),
         DB.subscribe("material_logs", (docs) => { state.materialLogs = docs; onUpdate(); }),
         DB.subscribe("quiz_submissions", (docs) => { state.quizSubmissions = docs; onUpdate(); }),
-        DB.subscribeWhere("notifications", "targetUserId", state.user.id, (docs) => { state.notifications = docs; onUpdate(); }),
+        DB.subscribeWhere("notifications", "targetUserId", state.user.id, (docs) => { guruOwnNotifs = docs; mergeGuruNotifs(); onUpdate(); }),
+        DB.subscribeWhere("notifications", "targetUserId", "ROLE_GURU", (docs) => { guruRoleNotifs = docs; mergeGuruNotifs(); onUpdate(); }),
         DB.subscribe("settings", (docs) => { state.schoolHeader = docs.find((d) => d.id === "school_header") || null; onUpdate(); }),
-        DB.subscribe("app_config", (docs) => { state.appVersionConfig = docs.find((d) => d.id === "version") || null; onUpdate(); })
+        DB.subscribe("app_config", (docs) => { syncAppConfigDocs(docs); onUpdate(); })
       ];
     } else {
       // Developer: akses penuh seluruh koleksi
@@ -735,7 +1095,7 @@
         DB.subscribe("users", (docs) => { state.users = docs; onUpdate(); }),
         DB.subscribe("allowed_ids", (docs) => { state.allowedIds = docs; onUpdate(); }),
         DB.subscribe("settings", (docs) => { state.schoolHeader = docs.find((d) => d.id === "school_header") || null; onUpdate(); }),
-        DB.subscribe("app_config", (docs) => { state.appVersionConfig = docs.find((d) => d.id === "version") || null; onUpdate(); }),
+        DB.subscribe("app_config", (docs) => { syncAppConfigDocs(docs); onUpdate(); }),
         DB.subscribe("subjects", (docs) => { state.subjects = docs; onUpdate(); }),
         DB.subscribe("materials", (docs) => { state.materials = docs; onUpdate(); }),
         DB.subscribe("quizzes", (docs) => { state.quizzes = docs; onUpdate(); }),
@@ -807,30 +1167,128 @@
     return false;
   }
 
-  // ================= HALAMAN LOGIN & DAFTAR (TANPA OTP, TANPA TOMBOL DEVELOPER) =================
+  // ================= HALAMAN LOGIN & DAFTAR (TERPISAH PER APLIKASI: GURU / SISWA / DEVELOPER) =================
+
+  function startPendingApprovalWatcher() {
+    if (approvalUnsub) { try { approvalUnsub(); } catch (e) {} approvalUnsub = null; }
+    if (APP_MODE === "developer") return;
+    const pendingId = localStorage.getItem(PENDING_APPROVAL_KEY);
+    if (!pendingId) return;
+
+    approvalUnsub = DB.subscribe("approval_status", (docs) => {
+      const rec = docs.find((d) => d.id === pendingId);
+      if (!rec) return;
+      if (rec.status === "approved") {
+        const msg = APP_MODE === "guru"
+          ? "NISP telah disetujui. Silahkan login menggunakan NISP dan Password yang telah anda daftarkan."
+          : "NISN telah disetujui. Silahkan login menggunakan NISN dan Password yang telah anda daftarkan.";
+        state.pendingApprovalBanner = { type: "approved", text: msg, code: rec.code };
+        localStorage.removeItem(PENDING_APPROVAL_KEY);
+        if (approvalUnsub) { try { approvalUnsub(); } catch (e) {} approvalUnsub = null; }
+        triggerAndroidNotification({
+          id: "appr_" + pendingId,
+          type: "material",
+          title: APP_MODE === "guru" ? "✅ NISP Telah Disetujui!" : "✅ NISN Telah Disetujui!",
+          body: msg,
+          refId: pendingId
+        });
+        if (!state.user) renderAuthScreen();
+      } else if (rec.status === "rejected") {
+        state.pendingApprovalBanner = {
+          type: "rejected",
+          text: "Maaf, permintaan pendaftaran Anda ditolak. Silahkan hubungi Developer."
+        };
+        localStorage.removeItem(PENDING_APPROVAL_KEY);
+        if (approvalUnsub) { try { approvalUnsub(); } catch (e) {} approvalUnsub = null; }
+        if (!state.user) renderAuthScreen();
+      } else {
+        state.pendingApprovalBanner = {
+          type: "pending",
+          text: APP_MODE === "guru"
+            ? `Pendaftaran NISP ${rec.code} telah dikirim ke Developer. Menunggu persetujuan...`
+            : `Pendaftaran NISN ${rec.code} telah dikirim ke Developer & Guru. Menunggu persetujuan...`
+        };
+      }
+    });
+  }
 
   function renderAuthScreen() {
-    const isGuru = state.authRole === "guru";
+    applyAppTheme();
+    const themeCfg = (state.appThemes && state.appThemes[APP_MODE]) || {};
+    const appTitle = themeCfg.appTitle || APP_INFO.name;
+
+    // 1. APLIKASI KHUSUS DEVELOPER
+    if (APP_MODE === "developer") {
+      appEl.innerHTML = `
+        <div class="auth-screen">
+          <div class="auth-header">
+            <div class="auth-logo-btn" title="KelasKita Developer">🛠️</div>
+            <h1>${esc(appTitle)}</h1>
+            <p>Portal Kendali Penuh Pengembang Sistem</p>
+          </div>
+          <div class="auth-card">
+            ${renderUpdateBannerHtml()}
+            <h3 class="card-title" style="margin-bottom:12px;">🔐 Login Developer</h3>
+            <form id="dev-direct-login-form">
+              <div class="form-group">
+                <label class="form-label">Email Developer</label>
+                <input type="email" class="form-control" id="dev-direct-email" placeholder="hendro84.kemasan@gmail.com" required />
+              </div>
+              <div class="form-group">
+                <label class="form-label">Password</label>
+                <input type="password" class="form-control" id="dev-direct-pass" placeholder="Masukkan password Developer" required />
+              </div>
+              <button type="submit" class="btn btn-primary btn-block">Masuk Aplikasi Developer</button>
+            </form>
+          </div>
+          <button type="button" class="auth-about-link" id="auth-open-about">
+            ℹ️ Tentang Aplikasi · ${esc(appTitle)} v${esc(APP_INFO.version)}
+          </button>
+        </div>
+      `;
+      document.getElementById("auth-open-about").onclick = openAboutModal;
+      bindUpdateButtons(appEl);
+      document.getElementById("dev-direct-login-form").onsubmit = async (ev) => {
+        ev.preventDefault();
+        try {
+          const email = document.getElementById("dev-direct-email").value;
+          const pass = document.getElementById("dev-direct-pass").value;
+          const devUser = await DB.loginDeveloper(email, pass);
+          setLoggedInUser(devUser);
+          showToast("Selamat datang, Developer!", "success");
+        } catch (err) {
+          showToast(err.message, "error");
+        }
+      };
+      return;
+    }
+
+    // 2. APLIKASI KHUSUS GURU ATAU SISWA (TERPISAH)
+    const isGuru = APP_MODE === "guru";
     const isLogin = state.authMode === "login";
     const classOptions = state.classes.map((c) => `<option value="${esc(c)}">${esc(c)}</option>`).join("");
+    const appr = state.pendingApprovalBanner;
 
     appEl.innerHTML = `
       <div class="auth-screen">
         <div class="auth-header">
-          <div class="auth-logo-btn" id="secret-logo-trigger" title="KelasKita">🎓</div>
-          <h1>KelasKita</h1>
-          <p>Aplikasi Materi, Soal &amp; Pemantauan Belajar Sekolah</p>
+          <div class="auth-logo-btn" title="${esc(appTitle)}">${isGuru ? "👨‍🏫" : "🎒"}</div>
+          <h1>${esc(appTitle)}</h1>
+          <p>${isGuru ? "Aplikasi Khusus Guru — Materi, Soal &amp; Pantau Kelas" : "Aplikasi Khusus Siswa — Belajar, Game Soal &amp; Prestasi"}</p>
         </div>
 
         <div class="auth-card">
           ${renderUpdateBannerHtml()}
-          <div class="role-switcher">
-            <button type="button" class="role-btn ${isGuru ? "active" : ""}" id="switch-guru">👨‍🏫 Guru</button>
-            <button type="button" class="role-btn ${!isGuru ? "active" : ""}" id="switch-siswa">🎒 Siswa</button>
-          </div>
+          ${themeCfg.welcomeBanner ? `<div class="alert-box alert-info" style="font-size:12px;padding:8px 10px;">📢 ${esc(themeCfg.welcomeBanner)}</div>` : ""}
+
+          ${appr ? `
+            <div class="alert-box ${appr.type === "approved" ? "alert-success" : (appr.type === "rejected" ? "alert-danger" : "alert-info")}" style="font-size:12.5px;">
+              <div><b>${appr.type === "approved" ? "✅ Disetujui!" : (appr.type === "rejected" ? "❌ Ditolak" : "⏳ Menunggu Persetujuan")}</b><br/>${esc(appr.text)}</div>
+            </div>
+          ` : ""}
 
           <div class="auth-mode-tabs">
-            <button type="button" class="auth-mode-tab ${isLogin ? "active" : ""}" id="mode-login">Masuk Akun</button>
+            <button type="button" class="auth-mode-tab ${isLogin ? "active" : ""}" id="mode-login">Masuk ${isGuru ? "Guru" : "Siswa"}</button>
             <button type="button" class="auth-mode-tab ${!isLogin ? "active" : ""}" id="mode-register">Daftar Akun Baru</button>
           </div>
 
@@ -838,7 +1296,7 @@
             <form id="login-form">
               <div class="form-group">
                 <label class="form-label">${isGuru ? "NISP (Nomor Induk Sekolah Pendidik)" : "NISN (Nomor Induk Siswa Nasional)"}</label>
-                <input type="text" class="form-control" id="login-id" placeholder="${isGuru ? "Contoh: 198405122010011001" : "Contoh: 0091234561"}" required />
+                <input type="text" class="form-control" id="login-id" value="${esc((appr && appr.code) || "")}" placeholder="${isGuru ? "Masukkan NISP Anda" : "Masukkan NISN Anda"}" required />
               </div>
               <div class="form-group">
                 <label class="form-label">Password</label>
@@ -864,6 +1322,11 @@
               </div>
             </div>` : ""}
           ` : `
+            <div class="alert-box alert-info" style="font-size:11.5px;padding:8px 10px;">
+              ℹ️ ${isGuru
+                ? "Permintaan pendaftaran akun Guru baru akan dikirim ke Developer untuk disetujui terlebih dahulu."
+                : "Permintaan pendaftaran akun Siswa baru akan dikirim ke Developer & Guru (siapa yang lebih dulu menyetujui)."}
+            </div>
             <form id="register-form">
               <div class="form-group">
                 <label class="form-label">${isGuru ? "NISP *" : "NISN *"}</label>
@@ -871,11 +1334,11 @@
               </div>
               <div class="form-group">
                 <label class="form-label">Nama Lengkap *</label>
-                <input type="text" class="form-control" id="reg-nama" placeholder="Nama lengkap beserta gelar / nama siswa" required />
+                <input type="text" class="form-control" id="reg-nama" placeholder="Nama lengkap" required />
               </div>
               <div class="form-group">
                 <label class="form-label">TTL (Tempat, Tanggal Lahir) *</label>
-                <input type="text" class="form-control" id="reg-ttl" placeholder="Contoh: Surabaya, 12 Mei 1988" required />
+                <input type="text" class="form-control" id="reg-ttl" placeholder="Contoh: Sukoharjo, 12 Mei 1988" required />
               </div>
               <div class="form-group">
                 <label class="form-label">Alamat *</label>
@@ -897,22 +1360,19 @@
                 <input type="password" class="form-control" id="reg-pass" placeholder="Buat password minimal 6 karakter" minlength="6" required />
               </div>
               <button type="submit" class="btn btn-success btn-block">
-                Daftar &amp; Simpan Biodata ${isGuru ? "Guru" : "Siswa"}
+                📤 Kirim Pendaftaran ${isGuru ? "Guru" : "Siswa"}
               </button>
             </form>
           `}
         </div>
         <button type="button" class="auth-about-link" id="auth-open-about">
-          ℹ️ Tentang Aplikasi · KelasKita v${esc(APP_INFO.version)}
+          ℹ️ Tentang Aplikasi · ${esc(appTitle)} v${esc(APP_INFO.version)}
         </button>
       </div>
     `;
 
-    document.getElementById("secret-logo-trigger").onclick = handleSecretLogoTap;
     document.getElementById("auth-open-about").onclick = openAboutModal;
     bindUpdateButtons(appEl);
-    document.getElementById("switch-guru").onclick = () => { state.authRole = "guru"; renderAuthScreen(); };
-    document.getElementById("switch-siswa").onclick = () => { state.authRole = "siswa"; renderAuthScreen(); };
     document.getElementById("mode-login").onclick = () => { state.authMode = "login"; renderAuthScreen(); };
     document.getElementById("mode-register").onclick = () => { state.authMode = "register"; renderAuthScreen(); };
 
@@ -932,6 +1392,7 @@
           const user = isGuru
             ? await DB.loginGuru(idVal, passVal)
             : await DB.loginSiswa(idVal, passVal);
+          state.pendingApprovalBanner = null;
           setLoggedInUser(user);
           showToast(`Selamat datang, ${user.namaLengkap}!`, "success");
         } catch (err) {
@@ -949,18 +1410,29 @@
           password: document.getElementById("reg-pass").value
         };
         try {
-          let user;
+          let res;
           if (isGuru) {
             payload.nisp = document.getElementById("reg-id").value;
             payload.waliKelas = document.getElementById("reg-kelas").value;
-            user = await DB.registerGuru(payload);
+            res = await DB.registerGuru(payload);
           } else {
             payload.nisn = document.getElementById("reg-id").value;
             payload.kelas = document.getElementById("reg-kelas").value;
-            user = await DB.registerSiswa(payload);
+            res = await DB.registerSiswa(payload);
           }
-          showToast("Pendaftaran berhasil! Anda langsung masuk.", "success");
-          setLoggedInUser(user);
+          if (res && res.pending && res.user) {
+            localStorage.setItem(PENDING_APPROVAL_KEY, res.user.id);
+            state.pendingApprovalBanner = {
+              type: "pending",
+              text: isGuru
+                ? `Permintaan pendaftaran NISP ${res.user.nisp} telah dikirim ke Developer. Anda akan mendapat notifikasi begitu disetujui.`
+                : `Permintaan pendaftaran NISN ${res.user.nisn} telah dikirim ke Developer & Guru. Anda akan mendapat notifikasi begitu disetujui.`
+            };
+            state.authMode = "login";
+            startPendingApprovalWatcher();
+            showToast("Pendaftaran terkirim! Menunggu persetujuan.", "success");
+            renderAuthScreen();
+          }
         } catch (err) {
           showToast(err.message, "error");
         }
@@ -971,17 +1443,26 @@
   // ================= SHELL GURU =================
 
   function renderGuruShell() {
+    applyAppTheme();
     const unread = getUnreadNotifCount();
+    const aiEnabled = !!(state.aiProConfig && state.aiProConfig.enabled);
+    const isPro = !!(state.user && state.user.isPro);
+
     appEl.innerHTML = `
       <header class="topbar">
         <div class="topbar-left">
           <div class="topbar-avatar" style="overflow:hidden;">${renderAvatarHtml(state.user.photoUrl, "👨‍🏫")}</div>
           <div style="min-width:0;">
-            <div class="topbar-title">${esc(state.user.namaLengkap)}</div>
+            <div class="topbar-title">${esc(state.user.namaLengkap)} ${isPro ? "👑" : ""}</div>
             <div class="topbar-sub">Guru · NISP ${esc(state.user.nisp)} · Wali Kelas ${esc(state.user.waliKelas || "-")}</div>
           </div>
         </div>
         <div class="topbar-actions">
+          ${aiEnabled ? `
+            <button type="button" class="icon-btn pro-icon-btn" id="btn-guru-ai-pro" title="${isPro ? "Buka Studio AI Pro" : "Upgrade ke Guru Pro"}">
+              ${isPro ? "✨ AI" : "👑 PRO"}
+            </button>
+          ` : ""}
           <button type="button" class="icon-btn" id="btn-open-about" title="Tentang Aplikasi">ℹ️</button>
           <button type="button" class="icon-btn" id="btn-open-notifs" title="Notifikasi">
             🔔${unread > 0 ? `<span class="badge-dot">${unread}</span>` : ""}
@@ -1010,6 +1491,8 @@
       </nav>
     `;
 
+    const proBtn = document.getElementById("btn-guru-ai-pro");
+    if (proBtn) proBtn.onclick = () => { isPro ? openGuruAiStudioModal() : openGuruProOfferModal(); };
     document.getElementById("btn-open-about").onclick = openAboutModal;
     document.getElementById("btn-open-notifs").onclick = openNotificationDrawerModal;
     document.querySelectorAll(".bottom-nav .nav-item").forEach((btn) => {
@@ -1032,12 +1515,103 @@
   function renderGuruHome(container) {
     const myMats = state.materials.filter((m) => m.teacherId === state.user.id);
     const myQuizzes = state.quizzes.filter((q) => q.teacherId === state.user.id);
+    const myMatIds = new Set(myMats.map((m) => m.id));
     const myQuizIds = new Set(myQuizzes.map((q) => q.id));
-    const totalSubs = state.quizSubmissions.filter((s) => myQuizIds.has(s.quizId) && s.status === "submitted").length;
-    const totalWarnings = state.quizSubmissions.filter((s) => myQuizIds.has(s.quizId) && s.status === "late_missed").length;
+    const mySubs = state.quizSubmissions.filter((s) => myQuizIds.has(s.quizId));
+    const submittedSubs = mySubs.filter((s) => s.status === "submitted");
+    const totalWarnings = mySubs.filter((s) => s.status === "late_missed" || s.status === "disqualified").length;
+    const draftMats = myMats.filter((m) => m.status !== "sent");
+    const draftQuizzes = myQuizzes.filter((q) => q.status !== "sent");
+    const pendingStudents = state.users.filter((u) => u.role === "siswa" && u.approvalStatus === "pending");
+
+    // 1. Log terbaru siswa
+    const latestLogs = [
+      ...state.materialLogs.filter((l) => myMatIds.has(l.materialId)).map((l) => ({ t: l.openedAt, txt: `${l.studentName} (${l.studentClass}) membuka materi "${l.materialTitle}"` })),
+      ...mySubs.map((s) => ({ t: s.submittedAt || s.openedAt, txt: `${s.studentName} (${s.studentClass}) — ${s.status === "submitted" ? "Selesai nilai " + s.score : s.status}` }))
+    ].sort((a, b) => new Date(b.t) - new Date(a.t));
+    const topLog = latestLogs[0];
+
+    // 2. Pengumpulan tugas tercepat
+    const fastestSub = [...submittedSubs].filter((s) => s.submittedAt).sort((a, b) => new Date(a.submittedAt) - new Date(b.submittedAt))[0];
+
+    // 3. Nilai terbaik siswa
+    const bestSub = [...submittedSubs].sort((a, b) => (Number(b.score) || 0) - (Number(a.score) || 0))[0];
+
+    const guruSlides = [
+      {
+        color: "ps-blue",
+        tag: "📡 LOG TERBARU SISWA",
+        title: topLog ? "Aktivitas Belajar Terkini" : "Belum Ada Log Baru",
+        desc: topLog ? `${topLog.txt} · ${formatDateTime(topLog.t)}` : "Log pembukaan materi & pengerjaan soal siswa akan tampil otomatis di sini.",
+        ctaText: "Buka Pantau →",
+        onClick: () => { state.tab = "monitor"; renderGuruShell(); }
+      },
+      {
+        color: "ps-emerald",
+        tag: "⚡ PENGUMPULAN TERCEPAT",
+        title: fastestSub ? `${fastestSub.studentName} (${fastestSub.studentClass})` : "Menunggu Pengumpulan",
+        desc: fastestSub ? `Tercepat mengumpulkan "${fastestSub.quizTitle}" pada ${formatDateTime(fastestSub.submittedAt)} (Nilai ${fastestSub.score}).` : "Belum ada siswa yang mengumpulkan tugas.",
+        ctaText: "Lihat Laporan →",
+        onClick: () => { state.tab = "monitor"; state.monitorSubTab = "quizzes"; renderGuruShell(); }
+      },
+      {
+        color: "ps-purple",
+        tag: "🏆 NILAI TERBAIK SISWA",
+        title: bestSub ? `${bestSub.studentName} — Nilai ${bestSub.score}` : "Belum Ada Nilai",
+        desc: bestSub ? `Peraih skor tertinggi pada "${bestSub.quizTitle}" (Kelas ${bestSub.studentClass}).` : "Kirim soal ke kelas untuk melihat peraih nilai terbaik.",
+        ctaText: "Lihat Prestasi →",
+        onClick: () => { state.tab = "monitor"; state.monitorSubTab = "prestasi"; renderGuruShell(); }
+      },
+      {
+        color: "ps-amber",
+        tag: "📝 DRAF BELUM SELESAI",
+        title: `${draftMats.length} Draf Materi · ${draftQuizzes.length} Draf Soal`,
+        desc: (draftMats.length + draftQuizzes.length) > 0
+          ? `Segera lanjutkan dan kirim draf Anda agar siswa menerima notifikasi.`
+          : "Mantap! Semua materi & soal Anda sudah terkirim ke siswa.",
+        ctaText: draftQuizzes.length > 0 ? "Lanjut Buat Soal →" : "Lanjut Buat Materi →",
+        onClick: () => { state.tab = draftQuizzes.length > 0 ? "quizzes" : "materials"; renderGuruShell(); }
+      }
+    ];
+
+    const aiEnabled = !!(state.aiProConfig && state.aiProConfig.enabled);
+    const isPro = !!(state.user && state.user.isPro);
 
     container.innerHTML = `
       ${renderUpdateBannerHtml()}
+      ${renderPromoSliderHtml("guru-promo-slider", guruSlides)}
+
+      ${aiEnabled && !isPro ? `
+        <div class="card" style="background:linear-gradient(135deg,#FFFBEB,#FEF3C7);border-color:#FCD34D;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
+            <div>
+              <div style="font-weight:900;color:#92400E;font-size:14px;">👑 Upgrade ke Guru PRO (AI Chat &amp; TTS)</div>
+              <div style="font-size:11.5px;color:#78350F;">Buat materi, 10 soal &amp; suara narasi AI otomatis! Harga: <b>${esc(state.aiProConfig.price || "")}</b></div>
+            </div>
+            <button type="button" class="btn btn-xs btn-warning" id="btn-home-pro-offer">Upgrade</button>
+          </div>
+        </div>
+      ` : ""}
+
+      ${pendingStudents.length ? `
+        <div class="card" style="border-color:#93C5FD;background:#EFF6FF;">
+          <h4 class="card-title" style="margin-bottom:6px;color:#1E3A8A;">📥 Persetujuan Siswa Baru (${pendingStudents.length})</h4>
+          <div style="font-size:11.5px;color:#334155;margin-bottom:8px;">Siswa berikut mendaftar dan menunggu persetujuan Guru atau Developer:</div>
+          ${pendingStudents.map((st) => `
+            <div class="track-row">
+              <div>
+                <div class="track-name">🎒 ${esc(st.namaLengkap)} <span class="pill pill-blue">Kelas ${esc(st.kelas)}</span></div>
+                <div class="track-sub">NISN: ${esc(st.nisn)} · HP: ${esc(st.noHp || "-")}</div>
+              </div>
+              <div style="display:flex;gap:5px;">
+                <button type="button" class="btn btn-xs btn-success" data-guru-approve="${st.id}">✅ Setujui</button>
+                <button type="button" class="btn btn-xs btn-danger" data-guru-reject="${st.id}">✕</button>
+              </div>
+            </div>
+          `).join("")}
+        </div>
+      ` : ""}
+
       <div class="stats-grid">
         <div class="stat-card">
           <div class="stat-icon" style="background:var(--primary-soft);color:var(--primary);">📘</div>
@@ -1049,22 +1623,22 @@
         </div>
         <div class="stat-card">
           <div class="stat-icon" style="background:var(--emerald-soft);color:var(--emerald);">✅</div>
-          <div><div class="stat-val">${totalSubs}</div><div class="stat-lbl">Soal Dikerjakan</div></div>
+          <div><div class="stat-val">${submittedSubs.length}</div><div class="stat-lbl">Soal Dikerjakan</div></div>
         </div>
         <div class="stat-card">
           <div class="stat-icon" style="background:var(--danger-soft);color:var(--danger);">⚠️</div>
-          <div><div class="stat-val">${totalWarnings}</div><div class="stat-lbl">Siswa Terlambat</div></div>
+          <div><div class="stat-val">${totalWarnings}</div><div class="stat-lbl">Peringatan / Telat</div></div>
         </div>
       </div>
 
       <div class="card">
         <div class="card-header">
           <h3 class="card-title">Aksi Cepat Guru</h3>
-          <span class="pill pill-blue">KelasKita v${esc(APP_INFO.version)}</span>
+          <span class="pill pill-blue">v${esc(APP_INFO.version)}</span>
         </div>
         <div class="btn-row">
-          <button type="button" class="btn btn-primary" id="qa-new-mat">📘 + Buat Materi Baru</button>
-          <button type="button" class="btn btn-purple" id="qa-new-quiz">📝 + Buat Soal Baru</button>
+          <button type="button" class="btn btn-primary" id="qa-new-mat">📘 + Buat Materi</button>
+          <button type="button" class="btn btn-purple" id="qa-new-quiz">📝 + Buat Soal</button>
         </div>
       </div>
 
@@ -1077,7 +1651,25 @@
       </div>
     `;
 
+    mountPromoSlider("guru-promo-slider", guruSlides);
     bindUpdateButtons(container);
+    const homeProBtn = document.getElementById("btn-home-pro-offer");
+    if (homeProBtn) homeProBtn.onclick = openGuruProOfferModal;
+
+    container.querySelectorAll("[data-guru-approve]").forEach((btn) => {
+      btn.onclick = async () => {
+        await DB.approveUserAccount(btn.dataset.guruApprove, state.user.namaLengkap);
+        showToast("NISN siswa telah disetujui! Notifikasi otomatis terkirim ke siswa.", "success");
+      };
+    });
+    container.querySelectorAll("[data-guru-reject]").forEach((btn) => {
+      btn.onclick = () => {
+        showConfirmModal("Tolak pendaftaran siswa ini?", async () => {
+          await DB.rejectUserAccount(btn.dataset.guruReject, state.user.namaLengkap);
+          showToast("Pendaftaran siswa ditolak.");
+        }, "Tolak Pendaftaran");
+      };
+    });
     document.getElementById("qa-new-mat").onclick = () => {
       state.tab = "materials";
       state.materialStep = "pick_subject";
@@ -2491,17 +3083,60 @@
   }
 
   function renderSiswaHome(container) {
+    applyAppTheme();
     const myMats = getMyClassMaterials();
     const myQuizzes = getMyClassQuizzes();
     const mySubs = state.quizSubmissions.filter((s) => s.studentId === state.user.id);
-    const warnings = mySubs.filter((s) => s.status === "late_missed" || s.warningIssued);
-    const completedSubs = mySubs.filter((s) => s.status === "submitted");
+    const warnings = mySubs.filter((s) => s.status === "late_missed" || s.status === "disqualified" || s.warningIssued);
     const avgScore = mySubs.filter((s) => s.score !== null).length
       ? Math.round(mySubs.filter((s) => s.score !== null).reduce((acc, s) => acc + Number(s.score), 0) / mySubs.filter((s) => s.score !== null).length)
       : "-";
 
+    const latestQuiz = myQuizzes[0];
+    const latestMat = myMats[0];
+    const classSubmitted = state.quizSubmissions.filter((s) => s.status === "submitted" && s.submittedAt);
+    const fastestPeer = [...classSubmitted].sort((a, b) => new Date(a.submittedAt) - new Date(b.submittedAt))[0];
+    const leaderboard = computeClassLeaderboard(state.user.kelas);
+    const topPeer = leaderboard[0];
+
+    const siswaSlides = [
+      {
+        color: "ps-purple",
+        tag: "📝 INFO SOAL TERBARU",
+        title: latestQuiz ? latestQuiz.title : "Belum Ada Soal Baru",
+        desc: latestQuiz ? `${latestQuiz.subjectName} · Oleh ${latestQuiz.teacherName} · Batas: ${formatDateTime(latestQuiz.deadlineAt)}` : "Soal baru dari guru akan langsung muncul di sini.",
+        ctaText: latestQuiz ? "Kerjakan Soal →" : "Buka Menu Soal",
+        onClick: () => { if (latestQuiz) openStudentQuiz(latestQuiz.id); else { state.tab = "quizzes"; renderSiswaShell(); } }
+      },
+      {
+        color: "ps-emerald",
+        tag: "⚡ PENGUMPULAN TERCEPAT",
+        title: fastestPeer ? `${fastestPeer.studentName} Tercepat!` : "Jadilah yang Tercepat!",
+        desc: fastestPeer ? `Menyelesaikan "${fastestPeer.quizTitle}" pada ${formatDateTime(fastestPeer.submittedAt)} (Nilai ${fastestPeer.score}).` : "Kerjakan soal lebih awal untuk masuk slide pengumpul tercepat!",
+        ctaText: "Lihat Prestasi →",
+        onClick: () => { state.tab = "prestasi"; renderSiswaShell(); }
+      },
+      {
+        color: "ps-amber",
+        tag: "🏆 NILAI TERBAIK KELAS " + esc(state.user.kelas),
+        title: topPeer && topPeer.completedCount ? `🥇 ${topPeer.namaLengkap} (${topPeer.avgScore})` : "Perebutan Juara 1",
+        desc: topPeer && topPeer.completedCount ? `Peringkat #1 Kelas ${state.user.kelas} dengan rata-rata nilai ${topPeer.avgScore}.` : "Kumpulkan tugas tepat waktu untuk meraih peringkat #1 kelas!",
+        ctaText: "Buka Peringkat →",
+        onClick: () => { state.tab = "prestasi"; renderSiswaShell(); }
+      },
+      {
+        color: "ps-blue",
+        tag: "📘 INFO MATERI TERBARU",
+        title: latestMat ? latestMat.title : "Belum Ada Materi Baru",
+        desc: latestMat ? `${latestMat.subjectName} · ${latestMat.teacherName} · ${formatShortDate(latestMat.createdAt)}` : "Materi pelajaran baru dari guru akan tampil di sini.",
+        ctaText: latestMat ? "Pelajari Sekarang →" : "Buka Materi",
+        onClick: () => { if (latestMat) openStudentMaterial(latestMat.id); else { state.tab = "materials"; renderSiswaShell(); } }
+      }
+    ];
+
     container.innerHTML = `
       ${renderUpdateBannerHtml()}
+      ${renderPromoSliderHtml("siswa-promo-slider", siswaSlides)}
       ${warnings.length ? `
         <div class="alert-box alert-danger">
           <div style="font-size:22px;">⚠️</div>
@@ -2549,6 +3184,7 @@
         : myMats.slice(0, 2).map((m) => renderStudentMaterialCard(m)).join("")}
     `;
 
+    mountPromoSlider("siswa-promo-slider", siswaSlides);
     bindUpdateButtons(container);
     document.getElementById("sh-all-quiz").onclick = () => { state.tab = "quizzes"; renderSiswaShell(); };
     document.getElementById("sh-all-mat").onclick = () => { state.tab = "materials"; renderSiswaShell(); };
@@ -3247,8 +3883,21 @@
             Terdaftar pada: ${formatDateTime(user.createdAt)}${user.authEmail ? `<br/>Email Auth: <code>${esc(user.authEmail)}</code>` : ""}
           </div>
         </div>
+        <div class="form-group">
+          <label class="form-label">Status Akun &amp; Hak Akses</label>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;font-weight:700;background:#FEF2F2;padding:7px 10px;border-radius:8px;cursor:pointer;">
+              <input type="checkbox" id="dud-suspended" ${user.suspended ? "checked" : ""} /> 🚫 Suspend Akun Ini
+            </label>
+            ${isGuru ? `
+              <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;font-weight:700;background:#FEF3C7;padding:7px 10px;border-radius:8px;cursor:pointer;">
+                <input type="checkbox" id="dud-ispro" ${user.isPro ? "checked" : ""} /> 👑 Aktifkan Guru PRO (AI)
+              </label>
+            ` : ""}
+          </div>
+        </div>
         <div class="btn-row">
-          <button type="submit" class="btn btn-primary">💾 Simpan Biodata</button>
+          <button type="submit" class="btn btn-primary">💾 Simpan Perubahan</button>
           <button type="button" class="btn btn-danger" id="dud-delete">🗑️ Hapus Akun</button>
         </div>
       </form>
@@ -3258,7 +3907,7 @@
     document.getElementById("dud-reset-pass").onclick = () => {
       const defPass = isGuru ? "guru1234" : "siswa1234";
       document.getElementById("dud-pass").value = defPass;
-      showToast(`Password diisi reset default (${defPass}). Klik Simpan Biodata.`, "success");
+      showToast(`Password diisi reset default (${defPass}). Klik Simpan Perubahan.`, "success");
     };
     document.getElementById("dev-edit-user-form").onsubmit = async (ev) => {
       ev.preventDefault();
@@ -3267,14 +3916,23 @@
         ttl: document.getElementById("dud-ttl").value.trim(),
         alamat: document.getElementById("dud-alamat").value.trim(),
         noHp: document.getElementById("dud-hp").value.trim(),
-        password: document.getElementById("dud-pass").value.trim()
+        password: document.getElementById("dud-pass").value.trim(),
+        suspended: !!document.getElementById("dud-suspended").checked
       };
-      if (isGuru) patch.waliKelas = document.getElementById("dud-kelas").value.trim().toUpperCase();
-      else patch.kelas = document.getElementById("dud-kelas").value.trim().toUpperCase();
+      if (isGuru) {
+        patch.waliKelas = document.getElementById("dud-kelas").value.trim().toUpperCase();
+        const proChk = document.getElementById("dud-ispro");
+        if (proChk) {
+          patch.isPro = !!proChk.checked;
+          if (patch.isPro) patch.proRequested = false;
+        }
+      } else {
+        patch.kelas = document.getElementById("dud-kelas").value.trim().toUpperCase();
+      }
 
       await DB.updateDoc("users", user.id, patch);
       closeModal();
-      showToast("Biodata & password berhasil diperbarui!", "success");
+      showToast("Biodata, status & hak akses berhasil diperbarui!", "success");
     };
     document.getElementById("dud-delete").onclick = () => {
       showConfirmModal(`Hapus akun "${user.namaLengkap}" secara permanen?`, async () => {
@@ -3328,12 +3986,17 @@
   }
 
   function renderDeveloperShell() {
+    applyAppTheme();
+    const pendingAll = state.users.filter((u) => u.approvalStatus === "pending");
+    const proReqGurus = state.users.filter((u) => u.role === "guru" && u.proRequested && !u.isPro);
+    const suspendedUsers = state.users.filter((u) => u.suspended);
+
     appEl.innerHTML = `
       <header class="topbar topbar-dev">
         <div class="topbar-left">
           <div class="topbar-avatar">🛠️</div>
           <div>
-            <div class="topbar-title">Developer Console — KelasKita</div>
+            <div class="topbar-title">KelasKita Developer</div>
             <div class="topbar-sub">${esc(state.user.email)} · v${esc(APP_INFO.version)}</div>
           </div>
         </div>
@@ -3346,19 +4009,19 @@
 
       <nav class="bottom-nav">
         <button type="button" class="nav-item ${state.devTab === "overview" ? "active" : ""}" data-dtab="overview">
-          <span class="nav-ic">📊</span><span>Ringkasan</span>
-        </button>
-        <button type="button" class="nav-item ${state.devTab === "whitelist" ? "active" : ""}" data-dtab="whitelist">
-          <span class="nav-ic">🔑</span><span>NISP/NISN</span>
+          <span class="nav-ic">📊</span><span>Beranda</span>
         </button>
         <button type="button" class="nav-item ${state.devTab === "users" ? "active" : ""}" data-dtab="users">
-          <span class="nav-ic">👥</span><span>Biodata</span>
+          <span class="nav-ic">👥</span><span>Pengguna</span>
         </button>
-        <button type="button" class="nav-item ${state.devTab === "version" ? "active" : ""}" data-dtab="version">
-          <span class="nav-ic">🚀</span><span>Versi</span>
+        <button type="button" class="nav-item ${state.devTab === "data" ? "active" : ""}" data-dtab="data">
+          <span class="nav-ic">📚</span><span>Data</span>
         </button>
-        <button type="button" class="nav-item ${state.devTab === "firestore" ? "active" : ""}" data-dtab="firestore">
-          <span class="nav-ic">🔥</span><span>Firestore</span>
+        <button type="button" class="nav-item ${state.devTab === "ai_theme" ? "active" : ""}" data-dtab="ai_theme">
+          <span class="nav-ic">✨</span><span>AI &amp; Tema</span>
+        </button>
+        <button type="button" class="nav-item ${state.devTab === "system" ? "active" : ""}" data-dtab="system">
+          <span class="nav-ic">🚀</span><span>Sistem</span>
         </button>
       </nav>
     `;
@@ -3374,34 +4037,124 @@
     const container = document.getElementById("dev-main");
     const gurus = state.users.filter((u) => u.role === "guru");
     const siswas = state.users.filter((u) => u.role === "siswa");
+    const proGurus = gurus.filter((g) => g.isPro);
 
     if (state.devTab === "overview") {
+      const devSlides = [
+        {
+          color: "ps-rose",
+          tag: "📥 PERSETUJUAN AKUN BARU",
+          title: `${pendingAll.length} Pendaftaran Menunggu`,
+          desc: pendingAll.length
+            ? `${pendingAll.filter((x) => x.role === "guru").length} Guru & ${pendingAll.filter((x) => x.role === "siswa").length} Siswa menunggu persetujuan Anda.`
+            : "Semua pendaftaran akun baru sudah diproses.",
+          ctaText: "Kelola Pengguna →",
+          onClick: () => { state.devTab = "users"; renderDeveloperShell(); }
+        },
+        {
+          color: "ps-blue",
+          tag: "👥 RINGKASAN PENGGUNA",
+          title: `${gurus.length} Guru · ${siswas.length} Siswa`,
+          desc: `Guru PRO aktif: ${proGurus.length} · Akun ditangguhkan (Suspended): ${suspendedUsers.length}.`,
+          ctaText: "Lihat Biodata →",
+          onClick: () => { state.devTab = "users"; renderDeveloperShell(); }
+        },
+        {
+          color: "ps-amber",
+          tag: "✨ STATUS FITUR AI PRO GURU",
+          title: (state.aiProConfig && state.aiProConfig.enabled) ? "AI Pro Aktif (" + esc(state.aiProConfig.price || "") + ")" : "AI Pro Nonaktif",
+          desc: `${proReqGurus.length} permintaan upgrade Pro menunggu aktivasi · API Key: ${(state.aiProConfig && state.aiProConfig.apiKey) ? "Terpasang ✅" : "Belum diisi"}.`,
+          ctaText: "Atur AI & Tema →",
+          onClick: () => { state.devTab = "ai_theme"; renderDeveloperShell(); }
+        },
+        {
+          color: "ps-slate",
+          tag: "📚 DATA & VERSI SUITE",
+          title: `${state.materials.length} Materi · ${state.quizzes.length} Soal`,
+          desc: `Versi rilis aktif: v${esc((state.appVersionConfig && state.appVersionConfig.latestVersion) || APP_INFO.version)} · Total pengumpulan: ${state.quizSubmissions.length}.`,
+          ctaText: "Kelola Sistem →",
+          onClick: () => { state.devTab = "system"; renderDeveloperShell(); }
+        }
+      ];
+
       container.innerHTML = `
-        <div class="alert-box alert-info">
-          <div>
-            <b>Status Koneksi Firestore:</b> ${state.dbMode === "cloud" ? "☁️ Terhubung Firebase Cloud Firestore" : "⚡ Mode Firestore Lokal (Emulator Sandbox)"}<br/>
-            <span style="font-size:11.5px;">Akses halaman ini tersembunyi (7x ketuk logo 🎓 / Ctrl+Shift+D).</span>
+        ${renderPromoSliderHtml("dev-promo-slider", devSlides)}
+
+        ${pendingAll.length ? `
+          <div class="card" style="border-color:#F59E0B;background:#FFFBEB;">
+            <h4 class="card-title" style="margin-bottom:8px;color:#92400E;">📥 Antrean Persetujuan Akun Baru (${pendingAll.length})</h4>
+            ${pendingAll.map((u) => `
+              <div class="track-row">
+                <div>
+                  <div class="track-name">${u.role === "guru" ? "👨‍🏫" : "🎒"} ${esc(u.namaLengkap)} <span class="pill ${u.role === "guru" ? "pill-blue" : "pill-green"}">${u.role === "guru" ? "Guru · NISP " + esc(u.nisp) : "Siswa · NISN " + esc(u.nisn)}</span></div>
+                  <div class="track-sub">${u.role === "guru" ? "Wali " + esc(u.waliKelas || "-") : "Kelas " + esc(u.kelas || "-")} · HP: ${esc(u.noHp || "-")}</div>
+                </div>
+                <div style="display:flex;gap:5px;">
+                  <button type="button" class="btn btn-xs btn-success" data-dev-approve="${u.id}">✅ Setujui</button>
+                  <button type="button" class="btn btn-xs btn-danger" data-dev-reject="${u.id}">✕</button>
+                </div>
+              </div>
+            `).join("")}
           </div>
-        </div>
+        ` : ""}
+
+        ${proReqGurus.length ? `
+          <div class="card" style="border-color:#8B5CF6;background:#F5F3FF;">
+            <h4 class="card-title" style="margin-bottom:8px;color:#5B21B6;">👑 Permintaan Upgrade Guru PRO (${proReqGurus.length})</h4>
+            ${proReqGurus.map((g) => `
+              <div class="track-row">
+                <div>
+                  <div class="track-name">👨‍🏫 ${esc(g.namaLengkap)}</div>
+                  <div class="track-sub">NISP: ${esc(g.nisp)} · HP: ${esc(g.noHp || "-")}</div>
+                </div>
+                <button type="button" class="btn btn-xs btn-warning" data-dev-activate-pro="${g.id}">👑 Aktifkan Pro</button>
+              </div>
+            `).join("")}
+          </div>
+        ` : ""}
+
         <div class="stats-grid">
           <div class="stat-card"><div class="stat-icon" style="background:var(--primary-soft);">👨‍🏫</div><div><div class="stat-val">${gurus.length}</div><div class="stat-lbl">Total Guru</div></div></div>
           <div class="stat-card"><div class="stat-icon" style="background:var(--emerald-soft);">🎒</div><div><div class="stat-val">${siswas.length}</div><div class="stat-lbl">Total Siswa</div></div></div>
-          <div class="stat-card"><div class="stat-icon" style="background:var(--purple-soft);">🔑</div><div><div class="stat-val">${state.allowedIds.length}</div><div class="stat-lbl">Whitelist NISP/NISN</div></div></div>
-          <div class="stat-card"><div class="stat-icon" style="background:var(--amber-soft);">📝</div><div><div class="stat-val">${state.materials.length + state.quizzes.length}</div><div class="stat-lbl">Materi &amp; Soal</div></div></div>
+          <div class="stat-card"><div class="stat-icon" style="background:var(--amber-soft);">👑</div><div><div class="stat-val">${proGurus.length}</div><div class="stat-lbl">Guru PRO</div></div></div>
+          <div class="stat-card"><div class="stat-icon" style="background:var(--danger-soft);">🚫</div><div><div class="stat-val">${suspendedUsers.length}</div><div class="stat-lbl">Suspended</div></div></div>
         </div>
+
         <div class="card">
           <h4 class="card-title" style="margin-bottom:8px;">Kontrol Cepat Developer</h4>
           <div class="btn-row" style="margin-bottom:8px;">
-            <button type="button" class="btn btn-sm btn-primary" id="dev-kop">🏫 Atur Kop Sekolah</button>
+            <button type="button" class="btn btn-sm btn-primary" id="dev-kop">🏫 Kop Sekolah</button>
             <button type="button" class="btn btn-sm btn-warning" id="dev-enforce">⏱ Cek Deadline</button>
           </div>
           ${state.dbMode === "local" ? `<button type="button" class="btn btn-sm btn-danger btn-block" id="dev-reset">🔄 Reset Data Demo Lokal</button>` : ""}
         </div>
       `;
+
+      mountPromoSlider("dev-promo-slider", devSlides);
+      container.querySelectorAll("[data-dev-approve]").forEach((b) => {
+        b.onclick = async () => {
+          await DB.approveUserAccount(b.dataset.devApprove, "Developer");
+          showToast("Akun disetujui! Notifikasi persetujuan terkirim.", "success");
+        };
+      });
+      container.querySelectorAll("[data-dev-reject]").forEach((b) => {
+        b.onclick = () => {
+          showConfirmModal("Tolak pendaftaran akun ini?", async () => {
+            await DB.rejectUserAccount(b.dataset.devReject, "Developer");
+            showToast("Pendaftaran ditolak.");
+          }, "Tolak Pendaftaran");
+        };
+      });
+      container.querySelectorAll("[data-dev-activate-pro]").forEach((b) => {
+        b.onclick = async () => {
+          await DB.updateDoc("users", b.dataset.devActivatePro, { isPro: true, proRequested: false });
+          showToast("Akun Guru PRO berhasil diaktifkan!", "success");
+        };
+      });
       document.getElementById("dev-kop").onclick = openSchoolHeaderModal;
       document.getElementById("dev-enforce").onclick = async () => {
         const cnt = await DB.enforceQuizDeadlines(state.quizzes, state.users, state.quizSubmissions);
-        showToast(`Pengecekan selesai. ${cnt} peringatan keterlambatan diterbitkan.`, "success");
+        showToast(`Pengecekan selesai. ${cnt} peringatan diterbitkan.`, "success");
       };
       const rstBtn = document.getElementById("dev-reset");
       if (rstBtn) {
@@ -3412,227 +4165,364 @@
           }, "Reset Data Demo");
         };
       }
-    } else if (state.devTab === "whitelist") {
-      const filteredAllowed = state.allowedIds
-        .filter((a) => state.whitelistFilter === "all" || a.role === state.whitelistFilter)
-        .sort((a, b) => (a.role + a.code).localeCompare(b.role + b.code));
-
-      container.innerHTML = `
-        <div class="card">
-          <h4 class="card-title" style="margin-bottom:4px;">🔑 Whitelist NISP &amp; NISN Resmi</h4>
-          <p style="font-size:12px;color:var(--text-muted);margin:0 0 10px;">
-            Hanya NISP/NISN di daftar ini yang diizinkan mendaftar &amp; login. Selain itu otomatis ditolak.
-          </p>
-          <div class="btn-row">
-            <button type="button" class="btn btn-sm btn-primary" id="btn-add-allowed">➕ Tambah NISP / NISN</button>
-            <button type="button" class="btn btn-sm btn-soft" id="btn-import-existing">📥 Impor Akun Ada</button>
-          </div>
-        </div>
-
-        <div class="subtabs">
-          <button type="button" class="subtab-btn ${state.whitelistFilter === "all" ? "active" : ""}" data-wlf="all">Semua (${state.allowedIds.length})</button>
-          <button type="button" class="subtab-btn ${state.whitelistFilter === "guru" ? "active" : ""}" data-wlf="guru">Guru (NISP)</button>
-          <button type="button" class="subtab-btn ${state.whitelistFilter === "siswa" ? "active" : ""}" data-wlf="siswa">Siswa (NISN)</button>
-        </div>
-
-        <div class="card">
-          ${filteredAllowed.length === 0 ? `<div class="empty-state"><div class="es-ico">🔑</div><div>Belum ada NISP/NISN terdaftar. Klik "Tambah NISP / NISN" atau "Impor Akun Ada".</div></div>` :
-            filteredAllowed.map((a) => `
-              <div class="track-row">
-                <div>
-                  <div class="track-name">
-                    ${a.role === "guru" ? "👨‍🏫 NISP:" : "🎒 NISN:"} <b>${esc(a.code)}</b>
-                    <span class="pill ${a.role === "guru" ? "pill-blue" : "pill-green"}">${a.role === "guru" ? "Guru" : "Siswa"}</span>
-                  </div>
-                  <div class="track-sub">${esc(a.note || "Tanpa catatan")}</div>
-                </div>
-                <div style="display:flex;gap:5px;">
-                  <button type="button" class="btn btn-xs btn-outline" data-edit-aid="${a.id}">✏️</button>
-                  <button type="button" class="btn btn-xs btn-danger" data-del-aid="${a.id}">🗑️</button>
-                </div>
-              </div>
-            `).join("")}
-        </div>
-      `;
-
-      document.getElementById("btn-add-allowed").onclick = () => openAllowedIdModal(null);
-      document.getElementById("btn-import-existing").onclick = async () => {
-        let added = 0;
-        for (const u of state.users) {
-          const code = u.role === "guru" ? u.nisp : u.nisn;
-          if (!code) continue;
-          const exists = state.allowedIds.some((a) => a.id === `${u.role}_${code}`);
-          if (!exists) {
-            await DB.saveAllowedId({ role: u.role, code, note: u.namaLengkap || "" });
-            added++;
-          }
-        }
-        showToast(added ? `${added} NISP/NISN dari akun lama berhasil diimpor!` : "Semua akun sudah ada di whitelist.", "success");
-      };
-      container.querySelectorAll("[data-wlf]").forEach((b) => {
-        b.onclick = () => { state.whitelistFilter = b.dataset.wlf; renderDeveloperShell(); };
-      });
-      container.querySelectorAll("[data-edit-aid]").forEach((b) => {
-        b.onclick = () => {
-          const found = state.allowedIds.find((x) => x.id === b.dataset.editAid);
-          if (found) openAllowedIdModal(found);
-        };
-      });
-      container.querySelectorAll("[data-del-aid]").forEach((b) => {
-        b.onclick = () => {
-          showConfirmModal("Hapus nomor ini dari daftar resmi? Pengguna tidak akan bisa login/daftar lagi.", async () => {
-            await DB.deleteDoc("allowed_ids", b.dataset.delAid);
-            showToast("Dihapus dari whitelist.");
-          }, "Hapus Whitelist");
-        };
-      });
     } else if (state.devTab === "users") {
       container.innerHTML = `
-        <div class="card">
-          <input type="text" class="form-control" id="dev-search-user" value="${esc(state.devSearch)}" placeholder="Cari nama, NISP, NISN, atau kelas..." />
-          <div class="subtabs" style="margin-top:8px;margin-bottom:0;">
-            <button type="button" class="subtab-btn ${state.devRoleFilter === "all" ? "active" : ""}" data-drf="all">Semua (${state.users.length})</button>
-            <button type="button" class="subtab-btn ${state.devRoleFilter === "guru" ? "active" : ""}" data-drf="guru">Guru (${gurus.length})</button>
-            <button type="button" class="subtab-btn ${state.devRoleFilter === "siswa" ? "active" : ""}" data-drf="siswa">Siswa (${siswas.length})</button>
-          </div>
+        <div class="subtabs">
+          <button type="button" class="subtab-btn ${state.devUsersSubTab === "biodata" ? "active" : ""}" id="du-sub-bio">👥 Semua Biodata (${state.users.length})</button>
+          <button type="button" class="subtab-btn ${state.devUsersSubTab === "whitelist" ? "active" : ""}" id="du-sub-wl">🔑 Whitelist (${state.allowedIds.length})</button>
         </div>
-        <div class="card" id="dev-users-list-card"></div>
+        <div id="dev-users-body"></div>
       `;
-      const renderDevUsersList = () => {
-        const listCard = document.getElementById("dev-users-list-card");
-        if (!listCard) return;
-        const filtered = state.users.filter((u) => {
-          if (state.devRoleFilter !== "all" && u.role !== state.devRoleFilter) return false;
-          if (!state.devSearch) return true;
-          const q = state.devSearch.toLowerCase();
-          return (u.namaLengkap || "").toLowerCase().includes(q)
-            || (u.nisp || "").includes(q)
-            || (u.nisn || "").includes(q)
-            || (u.kelas || u.waliKelas || "").toLowerCase().includes(q);
-        });
-        listCard.innerHTML = `
-          <h4 class="card-title" style="margin-bottom:4px;">Biodata Guru &amp; Siswa (${filtered.length})</h4>
-          <div style="font-size:11.5px;color:var(--text-muted);margin-bottom:8px;">Klik ringkasan akun untuk melihat detail lengkap, edit biodata &amp; password.</div>
-          ${filtered.map((u) => `
-            <div class="track-row" style="cursor:pointer;" data-open-user="${u.id}">
-              <div style="flex:1;">
-                <div class="track-name">
-                  ${u.role === "guru" ? "👨‍🏫" : "🎒"} ${esc(u.namaLengkap)}
-                  <span class="pill ${u.role === "guru" ? "pill-blue" : "pill-green"}">${u.role === "guru" ? "Wali " + esc(u.waliKelas || "-") : "Kelas " + esc(u.kelas || "-")}</span>
-                </div>
-                <div class="track-sub">${u.role === "guru" ? "NISP: " + esc(u.nisp) : "NISN: " + esc(u.nisn)} · HP: ${esc(u.noHp || "-")}</div>
-              </div>
-              <span style="font-size:12px;color:var(--primary);font-weight:700;">Detail ›</span>
+      document.getElementById("du-sub-bio").onclick = () => { state.devUsersSubTab = "biodata"; renderDeveloperShell(); };
+      document.getElementById("du-sub-wl").onclick = () => { state.devUsersSubTab = "whitelist"; renderDeveloperShell(); };
+      const body = document.getElementById("dev-users-body");
+
+      if (state.devUsersSubTab === "whitelist") {
+        const filteredAllowed = state.allowedIds
+          .filter((a) => state.whitelistFilter === "all" || a.role === state.whitelistFilter)
+          .sort((a, b) => (a.role + a.code).localeCompare(b.role + b.code));
+        body.innerHTML = `
+          <div class="card">
+            <div class="btn-row">
+              <button type="button" class="btn btn-sm btn-primary" id="btn-add-allowed">➕ Tambah NISP / NISN</button>
+              <button type="button" class="btn btn-sm btn-soft" id="btn-import-existing">📥 Impor Akun Ada</button>
             </div>
-          `).join("") || `<div class="empty-state">Tidak ada akun yang cocok.</div>`}
+          </div>
+          <div class="card">
+            ${filteredAllowed.length === 0 ? `<div class="empty-state">Belum ada data whitelist.</div>` :
+              filteredAllowed.map((a) => `
+                <div class="track-row">
+                  <div>
+                    <div class="track-name">${a.role === "guru" ? "👨‍🏫 NISP:" : "🎒 NISN:"} <b>${esc(a.code)}</b></div>
+                    <div class="track-sub">${esc(a.note || "-")}</div>
+                  </div>
+                  <div style="display:flex;gap:5px;">
+                    <button type="button" class="btn btn-xs btn-outline" data-edit-aid="${a.id}">✏️</button>
+                    <button type="button" class="btn btn-xs btn-danger" data-del-aid="${a.id}">🗑️</button>
+                  </div>
+                </div>
+              `).join("")}
+          </div>
         `;
-        listCard.querySelectorAll("[data-open-user]").forEach((row) => {
-          row.onclick = () => {
-            const found = state.users.find((x) => x.id === row.dataset.openUser);
-            if (found) openDevUserDetailModal(found);
+        document.getElementById("btn-add-allowed").onclick = () => openAllowedIdModal(null);
+        document.getElementById("btn-import-existing").onclick = async () => {
+          let added = 0;
+          for (const u of state.users) {
+            const code = u.role === "guru" ? u.nisp : u.nisn;
+            if (!code) continue;
+            if (!state.allowedIds.some((a) => a.id === `${u.role}_${code}`)) {
+              await DB.saveAllowedId({ role: u.role, code, note: u.namaLengkap || "" });
+              added++;
+            }
+          }
+          showToast(added ? `${added} NISP/NISN diimpor!` : "Semua akun sudah ada.", "success");
+        };
+        body.querySelectorAll("[data-edit-aid]").forEach((b) => {
+          b.onclick = () => { const f = state.allowedIds.find((x) => x.id === b.dataset.editAid); if (f) openAllowedIdModal(f); };
+        });
+        body.querySelectorAll("[data-del-aid]").forEach((b) => {
+          b.onclick = () => {
+            showConfirmModal("Hapus nomor ini dari daftar?", async () => {
+              await DB.deleteDoc("allowed_ids", b.dataset.delAid);
+              showToast("Dihapus.");
+            }, "Hapus Whitelist");
           };
         });
-      };
-      renderDevUsersList();
-      container.querySelectorAll("[data-drf]").forEach((b) => {
-        b.onclick = () => { state.devRoleFilter = b.dataset.drf; renderDeveloperShell(); };
-      });
-      document.getElementById("dev-search-user").oninput = (ev) => {
-        state.devSearch = ev.target.value;
+      } else {
+        body.innerHTML = `
+          <div class="card">
+            <input type="text" class="form-control" id="dev-search-user" value="${esc(state.devSearch)}" placeholder="Cari nama, NISP, NISN, atau kelas..." />
+            <div class="subtabs" style="margin-top:8px;margin-bottom:0;">
+              <button type="button" class="subtab-btn ${state.devRoleFilter === "all" ? "active" : ""}" data-drf="all">Semua (${state.users.length})</button>
+              <button type="button" class="subtab-btn ${state.devRoleFilter === "guru" ? "active" : ""}" data-drf="guru">Guru (${gurus.length})</button>
+              <button type="button" class="subtab-btn ${state.devRoleFilter === "siswa" ? "active" : ""}" data-drf="siswa">Siswa (${siswas.length})</button>
+            </div>
+          </div>
+          <div class="card" id="dev-users-list-card"></div>
+        `;
+        const renderDevUsersList = () => {
+          const listCard = document.getElementById("dev-users-list-card");
+          if (!listCard) return;
+          const filtered = state.users.filter((u) => {
+            if (state.devRoleFilter !== "all" && u.role !== state.devRoleFilter) return false;
+            if (!state.devSearch) return true;
+            const q = state.devSearch.toLowerCase();
+            return (u.namaLengkap || "").toLowerCase().includes(q)
+              || (u.nisp || "").includes(q)
+              || (u.nisn || "").includes(q)
+              || (u.kelas || u.waliKelas || "").toLowerCase().includes(q);
+          });
+          listCard.innerHTML = `
+            <div style="font-size:11.5px;color:var(--text-muted);margin-bottom:8px;">Klik pengguna untuk edit biodata, reset password, suspend, atau aktifkan Guru PRO.</div>
+            ${filtered.map((u) => `
+              <div class="track-row" style="cursor:pointer;" data-open-user="${u.id}">
+                <div style="display:flex;align-items:center;gap:9px;flex:1;">
+                  <div class="mini-avatar">${renderAvatarHtml(u.photoUrl, u.role === "guru" ? "👨‍🏫" : "🎒")}</div>
+                  <div>
+                    <div class="track-name">
+                      ${esc(u.namaLengkap)}
+                      ${u.isPro ? `<span class="pill pill-amber">👑 PRO</span>` : ""}
+                      ${u.suspended ? `<span class="pill pill-red">🚫 Suspended</span>` : ""}
+                      ${u.approvalStatus === "pending" ? `<span class="pill pill-amber">⏳ Pending</span>` : ""}
+                    </div>
+                    <div class="track-sub">${u.role === "guru" ? "NISP " + esc(u.nisp) + " · Wali " + esc(u.waliKelas || "-") : "NISN " + esc(u.nisn) + " · Kelas " + esc(u.kelas || "-")}</div>
+                  </div>
+                </div>
+                <span style="font-size:12px;color:var(--primary);font-weight:700;">Detail ›</span>
+              </div>
+            `).join("") || `<div class="empty-state">Tidak ada akun yang cocok.</div>`}
+          `;
+          listCard.querySelectorAll("[data-open-user]").forEach((row) => {
+            row.onclick = () => {
+              const found = state.users.find((x) => x.id === row.dataset.openUser);
+              if (found) openDevUserDetailModal(found);
+            };
+          });
+        };
         renderDevUsersList();
-      };
-    } else if (state.devTab === "version") {
-      const cfg = state.appVersionConfig || {
-        latestVersion: APP_INFO.version,
-        downloadUrl: "https://github.com/hendroatmokoid-cmd/kelaskita-apk/releases/latest/download/KelasKita.apk",
-        releaseNotes: "",
-        forceUpdate: false
-      };
+        body.querySelectorAll("[data-drf]").forEach((b) => {
+          b.onclick = () => { state.devRoleFilter = b.dataset.drf; renderDeveloperShell(); };
+        });
+        document.getElementById("dev-search-user").oninput = (ev) => {
+          state.devSearch = ev.target.value;
+          renderDevUsersList();
+        };
+      }
+    } else if (state.devTab === "data") {
       container.innerHTML = `
         <div class="card">
-          <h4 class="card-title" style="margin-bottom:6px;">🚀 Pengaturan Versi &amp; Update Aplikasi</h4>
+          <div class="card-header">
+            <h4 class="card-title">📚 Manajemen Materi (${state.materials.length})</h4>
+            <button type="button" class="btn btn-xs btn-primary" id="dev-data-kop">🏫 Kop Sekolah</button>
+          </div>
+          ${state.materials.map((m) => `
+            <div class="track-row">
+              <div>
+                <div class="track-name">${esc(m.title)}</div>
+                <div class="track-sub">${esc(m.subjectName)} · Kelas ${esc(m.targetClass)} · ${esc(m.teacherName)}</div>
+              </div>
+              <button type="button" class="btn btn-xs btn-danger" data-dev-del-mat="${m.id}">🗑️</button>
+            </div>
+          `).join("") || `<div class="empty-state">Belum ada materi.</div>`}
+        </div>
+        <div class="card">
+          <h4 class="card-title" style="margin-bottom:8px;">📝 Manajemen Paket Soal (${state.quizzes.length})</h4>
+          ${state.quizzes.map((q) => `
+            <div class="track-row">
+              <div>
+                <div class="track-name">${esc(q.title)}</div>
+                <div class="track-sub">${esc(q.subjectName)} · Kelas ${esc(q.targetClass)} · ${(q.questions || []).length} soal</div>
+              </div>
+              <button type="button" class="btn btn-xs btn-danger" data-dev-del-quiz="${q.id}">🗑️</button>
+            </div>
+          `).join("") || `<div class="empty-state">Belum ada soal.</div>`}
+        </div>
+      `;
+      document.getElementById("dev-data-kop").onclick = openSchoolHeaderModal;
+      container.querySelectorAll("[data-dev-del-mat]").forEach((b) => {
+        b.onclick = () => showConfirmModal("Hapus materi ini?", async () => { await DB.deleteDoc("materials", b.dataset.devDelMat); showToast("Materi dihapus."); }, "Hapus Materi");
+      });
+      container.querySelectorAll("[data-dev-del-quiz]").forEach((b) => {
+        b.onclick = () => showConfirmModal("Hapus paket soal ini?", async () => { await DB.deleteDoc("quizzes", b.dataset.devDelQuiz); showToast("Soal dihapus."); }, "Hapus Soal");
+      });
+    } else if (state.devTab === "ai_theme") {
+      const aiCfg = state.aiProConfig || { enabled: false, apiKey: "", price: "Rp 25.000 / bulan", paymentInfo: "" };
+      const th = state.appThemes || {
+        guru: { primary: "#1D4ED8", primaryDark: "#1E3A8A", appTitle: "KelasKita Guru", welcomeBanner: "" },
+        siswa: { primary: "#059669", primaryDark: "#065F46", appTitle: "KelasKita Siswa", welcomeBanner: "" },
+        developer: { primary: "#334155", primaryDark: "#0F172A", appTitle: "KelasKita Developer", welcomeBanner: "" }
+      };
+
+      const renderThemeEditor = (roleKey, label) => {
+        const cur = th[roleKey] || { primary: "#1D4ED8", primaryDark: "#1E3A8A", appTitle: label, welcomeBanner: "" };
+        return `
+          <div class="question-box" style="margin-bottom:10px;">
+            <div style="font-weight:800;font-size:13px;margin-bottom:6px;">🎨 ${label}</div>
+            <div class="theme-swatch-row">
+              ${THEME_PRESETS.map((p) => `
+                <button type="button" class="theme-swatch ${cur.primary === p.primary ? "active" : ""}"
+                  style="background:${p.primary};" title="${p.name}"
+                  data-pick-theme="${roleKey}" data-p="${p.primary}" data-d="${p.dark}"></button>
+              `).join("")}
+            </div>
+            <div class="form-row">
+              <div class="form-group">
+                <label class="form-label">Warna Utama</label>
+                <input type="color" class="form-control" id="th-${roleKey}-p" value="${esc(cur.primary)}" style="height:38px;padding:3px;" />
+              </div>
+              <div class="form-group">
+                <label class="form-label">Warna Gelap Header</label>
+                <input type="color" class="form-control" id="th-${roleKey}-d" value="${esc(cur.primaryDark)}" style="height:38px;padding:3px;" />
+              </div>
+            </div>
+            <div class="form-group">
+              <label class="form-label">Judul Tampilan Aplikasi</label>
+              <input type="text" class="form-control" id="th-${roleKey}-title" value="${esc(cur.appTitle || label)}" />
+            </div>
+            <div class="form-group" style="margin-bottom:0;">
+              <label class="form-label">Teks Pengumuman di Layar Login (Opsional)</label>
+              <input type="text" class="form-control" id="th-${roleKey}-banner" value="${esc(cur.welcomeBanner || "")}" placeholder="Contoh: Selamat datang di Semester Genap!" />
+            </div>
+          </div>
+        `;
+      };
+
+      container.innerHTML = `
+        <div class="card">
+          <h4 class="card-title" style="margin-bottom:6px;">✨ Pengaturan AI PRO Khusus Guru (Chat &amp; TTS)</h4>
           <p style="font-size:12px;color:var(--text-muted);margin-top:0;">
-            Versi APK terpasang saat ini: <b>v${esc(APP_INFO.version)}</b>. Jika Anda menaikkan nomor versi di bawah (misal ke <b>1.3.0</b>), seluruh HP Guru &amp; Siswa otomatis memunculkan notif <b>"Update tersedia!, silahkan perbarui aplikasi anda."</b> beserta tombol unduh &amp; pasang otomatis.
+            Cukup aktifkan &amp; masukkan Gemini API Key, maka ikon penawaran <b>👑 PRO</b> otomatis muncul di aplikasi Guru.
+          </p>
+          <form id="dev-ai-form">
+            <div class="form-group">
+              <label style="display:flex;align-items:center;gap:8px;font-weight:800;font-size:13px;cursor:pointer;">
+                <input type="checkbox" id="dai-enabled" ${aiCfg.enabled ? "checked" : ""} /> Aktifkan Fitur AI PRO untuk Aplikasi Guru
+              </label>
+            </div>
+            <div class="form-group">
+              <label class="form-label">Gemini API Key *</label>
+              <input type="password" class="form-control" id="dai-key" value="${esc(aiCfg.apiKey || "")}" placeholder="Tempel Gemini API Key (AIza...)" />
+            </div>
+            <div class="form-group">
+              <label class="form-label">Harga Paket Guru PRO *</label>
+              <input type="text" class="form-control" id="dai-price" value="${esc(aiCfg.price || "Rp 25.000 / bulan")}" placeholder="Contoh: Rp 25.000 / bulan" />
+            </div>
+            <div class="form-group">
+              <label class="form-label">Info Pembayaran / Kontak Aktivasi</label>
+              <textarea class="form-control" id="dai-pay" placeholder="Nomor WhatsApp / Rekening untuk upgrade Pro">${esc(aiCfg.paymentInfo || "")}</textarea>
+            </div>
+            <button type="submit" class="btn btn-warning btn-block">💾 Simpan Pengaturan AI PRO</button>
+          </form>
+        </div>
+
+        <div class="card">
+          <h4 class="card-title" style="margin-bottom:8px;">🎨 Ubah Tampilan &amp; Tema Warna Tiap Aplikasi</h4>
+          <form id="dev-themes-form">
+            ${renderThemeEditor("guru", "Aplikasi Guru")}
+            ${renderThemeEditor("siswa", "Aplikasi Siswa")}
+            ${renderThemeEditor("developer", "Aplikasi Developer")}
+            <button type="submit" class="btn btn-primary btn-block">🎨 Terapkan Tema ke Semua Aplikasi</button>
+          </form>
+        </div>
+      `;
+
+      container.querySelectorAll("[data-pick-theme]").forEach((sw) => {
+        sw.onclick = () => {
+          const rk = sw.dataset.pickTheme;
+          document.getElementById(`th-${rk}-p`).value = sw.dataset.p;
+          document.getElementById(`th-${rk}-d`).value = sw.dataset.d;
+          container.querySelectorAll(`[data-pick-theme="${rk}"]`).forEach((b) => b.classList.toggle("active", b === sw));
+        };
+      });
+
+      document.getElementById("dev-ai-form").onsubmit = async (ev) => {
+        ev.preventDefault();
+        const saved = await DB.saveAiProConfig({
+          enabled: document.getElementById("dai-enabled").checked,
+          apiKey: document.getElementById("dai-key").value,
+          price: document.getElementById("dai-price").value,
+          paymentInfo: document.getElementById("dai-pay").value
+        });
+        state.aiProConfig = saved;
+        showToast("Pengaturan AI PRO berhasil disimpan!", "success");
+      };
+
+      document.getElementById("dev-themes-form").onsubmit = async (ev) => {
+        ev.preventDefault();
+        const readRole = (rk) => ({
+          primary: document.getElementById(`th-${rk}-p`).value,
+          primaryDark: document.getElementById(`th-${rk}-d`).value,
+          appTitle: document.getElementById(`th-${rk}-title`).value.trim(),
+          welcomeBanner: document.getElementById(`th-${rk}-banner`).value.trim()
+        });
+        const saved = await DB.saveAppThemes({
+          guru: readRole("guru"),
+          siswa: readRole("siswa"),
+          developer: readRole("developer")
+        });
+        state.appThemes = saved;
+        applyAppTheme();
+        showToast("Tema warna semua aplikasi berhasil diperbarui real-time!", "success");
+      };
+    } else if (state.devTab === "system") {
+      const cfg = state.appVersionConfig || {
+        latestVersion: APP_INFO.version,
+        downloadUrlGuru: "https://github.com/hendroatmokoid-cmd/kelaskita-apk/releases/latest/download/KelasKita-Guru.apk",
+        downloadUrlSiswa: "https://github.com/hendroatmokoid-cmd/kelaskita-apk/releases/latest/download/KelasKita-Siswa.apk",
+        downloadUrlDeveloper: "https://github.com/hendroatmokoid-cmd/kelaskita-apk/releases/latest/download/KelasKita-Developer.apk",
+        releaseNotes: ""
+      };
+      const currentFbCfg = window.getKelasKitaFirebaseConfig ? window.getKelasKitaFirebaseConfig() : null;
+
+      container.innerHTML = `
+        <div class="card">
+          <h4 class="card-title" style="margin-bottom:6px;">🚀 Versi &amp; Update 3 Aplikasi (Guru, Siswa, Developer)</h4>
+          <p style="font-size:12px;color:var(--text-muted);margin-top:0;">
+            Versi terpasang saat ini: <b>v${esc(APP_INFO.version)}</b>. Ubah nomor versi di bawah untuk memicu notifikasi update otomatis ke semua HP pengguna.
           </p>
           <form id="dev-version-form">
             <div class="form-group">
               <label class="form-label">Versi Aplikasi Terbaru *</label>
-              <input type="text" class="form-control" id="dv-ver" value="${esc(cfg.latestVersion || APP_INFO.version)}" placeholder="Contoh: 1.3.0" required />
+              <input type="text" class="form-control" id="dv-ver" value="${esc(cfg.latestVersion || APP_INFO.version)}" required />
             </div>
             <div class="form-group">
-              <label class="form-label">URL Unduh APK Terbaru *</label>
-              <input type="url" class="form-control" id="dv-url" value="${esc(cfg.downloadUrl || "")}" placeholder="https://github.com/.../KelasKita.apk" required />
+              <label class="form-label">URL Unduh APK Guru</label>
+              <input type="url" class="form-control" id="dv-url-guru" value="${esc(cfg.downloadUrlGuru || "https://github.com/hendroatmokoid-cmd/kelaskita-apk/releases/latest/download/KelasKita-Guru.apk")}" required />
+            </div>
+            <div class="form-group">
+              <label class="form-label">URL Unduh APK Siswa</label>
+              <input type="url" class="form-control" id="dv-url-siswa" value="${esc(cfg.downloadUrlSiswa || "https://github.com/hendroatmokoid-cmd/kelaskita-apk/releases/latest/download/KelasKita-Siswa.apk")}" required />
+            </div>
+            <div class="form-group">
+              <label class="form-label">URL Unduh APK Developer</label>
+              <input type="url" class="form-control" id="dv-url-dev" value="${esc(cfg.downloadUrlDeveloper || "https://github.com/hendroatmokoid-cmd/kelaskita-apk/releases/latest/download/KelasKita-Developer.apk")}" required />
             </div>
             <div class="form-group">
               <label class="form-label">Catatan Pembaruan</label>
-              <textarea class="form-control" id="dv-notes" placeholder="Apa saja yang baru di versi ini?">${esc(cfg.releaseNotes || "")}</textarea>
+              <textarea class="form-control" id="dv-notes">${esc(cfg.releaseNotes || "")}</textarea>
             </div>
             <button type="submit" class="btn btn-primary btn-block">💾 Publikasikan Versi Baru</button>
           </form>
         </div>
+
+        <div class="card">
+          <h4 class="card-title" style="margin-bottom:6px;">🔥 Konfigurasi Firebase (Auth + Cloud Firestore)</h4>
+          <div class="form-group">
+            <textarea class="form-control" id="dev-fb-json" style="font-family:Consolas,monospace;font-size:11px;min-height:115px;">${currentFbCfg ? JSON.stringify(currentFbCfg, null, 2) : ""}</textarea>
+          </div>
+          <div class="btn-row">
+            <button type="button" class="btn btn-sm btn-primary" id="dev-save-fb">💾 Simpan Cloud</button>
+            <button type="button" class="btn btn-sm btn-outline" id="dev-clear-fb">Mode Lokal</button>
+          </div>
+        </div>
       `;
+
       document.getElementById("dev-version-form").onsubmit = async (ev) => {
         ev.preventDefault();
         const saved = await DB.saveAppVersionConfig({
           latestVersion: document.getElementById("dv-ver").value,
-          downloadUrl: document.getElementById("dv-url").value,
+          downloadUrlGuru: document.getElementById("dv-url-guru").value,
+          downloadUrlSiswa: document.getElementById("dv-url-siswa").value,
+          downloadUrlDeveloper: document.getElementById("dv-url-dev").value,
           releaseNotes: document.getElementById("dv-notes").value
         });
         state.appVersionConfig = saved;
         showToast(`Versi terbaru diset ke v${saved.latestVersion}!`, "success");
       };
-    } else if (state.devTab === "firestore") {
-      const currentCfg = window.getKelasKitaFirebaseConfig ? window.getKelasKitaFirebaseConfig() : null;
-      container.innerHTML = `
-        <div class="card">
-          <h4 class="card-title" style="margin-bottom:6px;">🔥 Konfigurasi Firebase (Auth + Cloud Firestore)</h4>
-          <p style="font-size:12px;color:var(--text-muted);margin-top:0;">
-            Tempel <b>firebaseConfig</b> dari Firebase Console Anda (format JSON maupun kode JS <code>const firebaseConfig = {...};</code> keduanya didukung otomatis!).
-          </p>
-          <div class="form-group">
-            <label class="form-label">firebaseConfig</label>
-            <textarea class="form-control" id="dev-fb-json" style="font-family:Consolas,monospace;font-size:11.5px;min-height:135px;" placeholder='{\n  "apiKey": "AIza...",\n  "authDomain": "kelaskita.firebaseapp.com",\n  "projectId": "kelaskita",\n  "storageBucket": "kelaskita.appspot.com",\n  "messagingSenderId": "123456",\n  "appId": "1:123456:web:abc"\n}'>${currentCfg ? JSON.stringify(currentCfg, null, 2) : ""}</textarea>
-          </div>
-          <div class="btn-row">
-            <button type="button" class="btn btn-primary" id="dev-save-fb">💾 Simpan &amp; Hubungkan Cloud</button>
-            <button type="button" class="btn btn-outline" id="dev-clear-fb">Gunakan Mode Lokal</button>
-          </div>
-        </div>
-
-        <div class="card">
-          <h4 class="card-title" style="margin-bottom:6px;">Struktur Firebase Auth &amp; Firestore</h4>
-          <div class="code-box">Firebase Auth (Email/Password tanpa OTP):
- ├── Guru NISP  -> guru.&lt;nisp&gt;@kelaskita.app
- ├── Siswa NISN -> siswa.&lt;nisn&gt;@kelaskita.app
- └── Developer  -> hendro84.kemasan@gmail.com
-
-Firestore Collections:
- ├── users             (guru_&lt;nisp&gt;, siswa_&lt;nisn&gt;)
- ├── subjects          (mata pelajaran)
- ├── materials         (materi HTML ala MS Word + kelas)
- ├── quizzes           (soal + durasi + deadlineAt + penalti)
- ├── material_logs     (waktu siswa membuka materi)
- ├── quiz_submissions  (waktu buka, selesai, nilai, peringatan)
- └── notifications     (notifikasi real-time per kelas)</div>
-        </div>
-      `;
 
       document.getElementById("dev-save-fb").onclick = () => {
         try {
           let raw = document.getElementById("dev-fb-json").value.trim();
           const match = raw.match(/\{[\s\S]*\}/);
           if (!match) throw new Error("Objek { ... } firebaseConfig tidak ditemukan.");
-          // Dukung baik JSON standar maupun salinan JS object dari Firebase Console
           const jsonReady = match[0]
             .replace(/,\s*}/g, "}")
             .replace(/([{,]\s*)([a-zA-Z0-9_]+)\s*:/g, '$1"$2":')
             .replace(/'/g, '"');
           const parsed = JSON.parse(jsonReady);
-          if (!parsed.apiKey || !parsed.projectId) {
-            throw new Error("Config harus memuat apiKey dan projectId.");
-          }
+          if (!parsed.apiKey || !parsed.projectId) throw new Error("Config harus memuat apiKey dan projectId.");
           window.saveKelasKitaFirebaseConfig(parsed);
-          showToast("Konfigurasi Firebase disimpan! Menghubungkan ke Cloud...", "success");
+          showToast("Konfigurasi Firebase disimpan! Memuat ulang...", "success");
           setTimeout(() => window.location.reload(), 800);
         } catch (err) {
           showToast("Format config tidak valid: " + err.message, "error");
@@ -3641,7 +4531,7 @@ Firestore Collections:
 
       document.getElementById("dev-clear-fb").onclick = () => {
         window.saveKelasKitaFirebaseConfig(null);
-        showToast("Beralih ke Mode Firestore Lokal...", "success");
+        showToast("Beralih ke Mode Lokal...", "success");
         setTimeout(() => window.location.reload(), 600);
       };
     }
@@ -3676,10 +4566,20 @@ Firestore Collections:
   async function bootstrap() {
     state.dbMode = await DB.init(DEVICE_SLOT);
     state.classes = await DB.getAllClasses();
-    // Cek informasi versi terbaru sejak awal (termasuk di halaman login)
+    // Cek konfigurasi versi, tema warna & AI Pro sejak aplikasi dibuka
     try {
-      state.appVersionConfig = await DB.getAppVersionConfig();
+      const [verCfg, themeCfg, aiCfg] = await Promise.all([
+        DB.getAppVersionConfig(),
+        DB.getAppThemes(),
+        DB.getAiProConfig()
+      ]);
+      state.appVersionConfig = verCfg;
+      state.appThemes = themeCfg;
+      state.aiProConfig = aiCfg;
+      applyAppTheme();
     } catch (e) {}
+
+    startPendingApprovalWatcher();
 
     const isEmbedded = window.self !== window.top;
     if (state.dbMode === "cloud") {

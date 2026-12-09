@@ -10,8 +10,34 @@ android {
         applicationId "com.kelaskita.app"
         minSdk 24
         targetSdk 34
-             versionCode (System.getenv("GITHUB_RUN_NUMBER") ? (100 + System.getenv("GITHUB_RUN_NUMBER").toInteger()) : 100)
-        versionName "1.3.0"
+        versionCode (System.getenv("GITHUB_RUN_NUMBER") ? (100 + System.getenv("GITHUB_RUN_NUMBER").toInteger()) : 100)
+        versionName "2.0.0"
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    flavorDimensions += "role"
+    productFlavors {
+        guru {
+            dimension "role"
+            applicationId "com.kelaskita.guru"
+            resValue "string", "app_name", "KelasKita Guru"
+            buildConfigField "String", "APP_ROLE", '"guru"'
+        }
+        siswa {
+            dimension "role"
+            applicationId "com.kelaskita.siswa"
+            resValue "string", "app_name", "KelasKita Siswa"
+            buildConfigField "String", "APP_ROLE", '"siswa"'
+        }
+        developer {
+            dimension "role"
+            applicationId "com.kelaskita.developer"
+            resValue "string", "app_name", "KelasKita Developer"
+            buildConfigField "String", "APP_ROLE", '"developer"'
+        }
     }
 
     signingConfigs {

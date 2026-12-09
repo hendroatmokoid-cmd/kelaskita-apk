@@ -21,6 +21,7 @@
   const STORAGE_PREFIX = "kelaskita_fs_v1_";
   const COLLECTIONS = [
     "users",
+    "approval_status",
     "allowed_ids",
     "app_config",
     "settings",
@@ -477,24 +478,145 @@
       const doc = await this.getById("app_config", "version");
       return doc || {
         id: "version",
-        latestVersion: "1.3.0",
-        downloadUrl: "https://github.com/hendroatmokoid-cmd/kelaskita-apk/releases/latest/download/KelasKita.apk",
-        releaseNotes: "Pembaruan fitur terbaru KelasKita.",
+        latestVersion: "2.0.0",
+        downloadUrl: "https://github.com/hendroatmokoid-cmd/kelaskita-apk/releases/latest/download/KelasKita-Siswa.apk",
+        downloadUrlGuru: "https://github.com/hendroatmokoid-cmd/kelaskita-apk/releases/latest/download/KelasKita-Guru.apk",
+        downloadUrlSiswa: "https://github.com/hendroatmokoid-cmd/kelaskita-apk/releases/latest/download/KelasKita-Siswa.apk",
+        downloadUrlDeveloper: "https://github.com/hendroatmokoid-cmd/kelaskita-apk/releases/latest/download/KelasKita-Developer.apk",
+        releaseNotes: "Pembaruan KelasKita Suite (3 Aplikasi Terpisah: Guru, Siswa, Developer).",
         forceUpdate: false
       };
     }
 
     async saveAppVersionConfig(data) {
       return this.setDoc("app_config", "version", {
-        latestVersion: (data.latestVersion || "1.2.0").trim(),
-        downloadUrl: (data.downloadUrl || "").trim(),
+        latestVersion: (data.latestVersion || "2.0.0").trim(),
+        downloadUrl: (data.downloadUrl || data.downloadUrlSiswa || "").trim(),
+        downloadUrlGuru: (data.downloadUrlGuru || "").trim(),
+        downloadUrlSiswa: (data.downloadUrlSiswa || "").trim(),
+        downloadUrlDeveloper: (data.downloadUrlDeveloper || "").trim(),
         releaseNotes: (data.releaseNotes || "").trim(),
         forceUpdate: !!data.forceUpdate,
         updatedAt: this.nowISO()
       });
     }
 
-    // ================= AUTENTIKASI (FIREBASE AUTH + FALLBACK LOKAL, TANPA OTP) =================
+    async getAppThemes() {
+      const doc = await this.getById("app_config", "themes");
+      return doc || {
+        id: "themes",
+        guru: { primary: "#1D4ED8", primaryDark: "#1E3A8A", appTitle: "KelasKita Guru", welcomeBanner: "" },
+        siswa: { primary: "#059669", primaryDark: "#065F46", appTitle: "KelasKita Siswa", welcomeBanner: "" },
+        developer: { primary: "#334155", primaryDark: "#0F172A", appTitle: "KelasKita Developer", welcomeBanner: "" }
+      };
+    }
+
+    async saveAppThemes(themes) {
+      return this.setDoc("app_config", "themes", {
+        guru: themes.guru || { primary: "#1D4ED8", primaryDark: "#1E3A8A", appTitle: "KelasKita Guru", welcomeBanner: "" },
+        siswa: themes.siswa || { primary: "#059669", primaryDark: "#065F46", appTitle: "KelasKita Siswa", welcomeBanner: "" },
+        developer: themes.developer || { primary: "#334155", primaryDark: "#0F172A", appTitle: "KelasKita Developer", welcomeBanner: "" },
+        updatedAt: this.nowISO()
+      });
+    }
+
+    async getAiProConfig() {
+      const doc = await this.getById("app_config", "ai_pro");
+      return doc || {
+        id: "ai_pro",
+        enabled: false,
+        apiKey: "",
+        price: "Rp 25.000 / bulan",
+        paymentInfo: "Hubungi Developer (Hendro Atmoko) untuk aktivasi akun Guru Pro."
+      };
+    }
+
+    async saveAiProConfig(data) {
+      return this.setDoc("app_config", "ai_pro", {
+        enabled: !!data.enabled,
+        apiKey: (data.apiKey || "").trim(),
+        price: (data.price || "Rp 25.000 / bulan").trim(),
+        paymentInfo: (data.paymentInfo || "").trim(),
+        updatedAt: this.nowISO()
+      });
+    }
+
+    async approveUserAccount(userId, approverName) {
+      const user = await this.getById("users", userId);
+      if (!user) throw new Error("Data pengguna tidak ditemukan.");
+      const isGuru = user.role === "guru";
+      const code = isGuru ? user.nisp : user.nisn;
+      const now = this.nowISO();
+
+      await this.updateDoc("users", userId, {
+        approvalStatus: "approved",
+        approvedBy: approverName || "Developer",
+        approvedAt: now
+      });
+      await this.setDoc("approval_status", userId, {
+        role: user.role,
+        code,
+        namaLengkap: user.namaLengkap,
+        status: "approved",
+        approvedBy: approverName || "Developer",
+        updatedAt: now
+      });
+      await this.saveAllowedId({ role: user.role, code, note: user.namaLengkap });
+
+      const msg = isGuru
+        ? "NISP telah disetujui. Silahkan login menggunakan NISP dan Password yang telah anda daftarkan."
+        : "NISN telah disetujui. Silahkan login menggunakan NISN dan Password yang telah anda daftarkan.";
+
+      await this.sendClassNotification({
+        targetClass: null,
+        targetUserId: userId,
+        type: "approval",
+        title: isGuru ? "✅ NISP Anda Telah Disetujui!" : "✅ NISN Anda Telah Disetujui!",
+        body: msg,
+        refId: userId,
+        senderName: approverName || "Developer KelasKita"
+      });
+      return true;
+    }
+
+    async rejectUserAccount(userId, approverName) {
+      const user = await this.getById("users", userId);
+      if (!user) return false;
+      const now = this.nowISO();
+      await this.updateDoc("users", userId, {
+        approvalStatus: "rejected",
+        rejectedBy: approverName || "Developer",
+        rejectedAt: now
+      });
+      await this.setDoc("approval_status", userId, {
+        role: user.role,
+        code: user.role === "guru" ? user.nisp : user.nisn,
+        namaLengkap: user.namaLengkap,
+        status: "rejected",
+        updatedAt: now
+      });
+      return true;
+    }
+
+    async requestGuruProUpgrade(guruUser) {
+      const now = this.nowISO();
+      await this.updateDoc("users", guruUser.id, {
+        proRequested: true,
+        proRequestedAt: now
+      });
+      await this.sendClassNotification({
+        targetClass: null,
+        targetUserId: DEVELOPER_ACCOUNT.id,
+        type: "pro_request",
+        title: `👑 Permintaan Upgrade Pro: ${guruUser.namaLengkap}`,
+        body: `Guru ${guruUser.namaLengkap} (NISP ${guruUser.nisp}, HP ${guruUser.noHp || "-"}) mengajukan upgrade ke Versi Pro (AI Chat & TTS).`,
+        refId: guruUser.id,
+        senderName: guruUser.namaLengkap
+      });
+      return true;
+    }
+
+    // ================= AUTENTIKASI (PERSETUJUAN DEVELOPER / GURU, TANPA OTP) =================
 
     async registerGuru(form) {
       const nisp = sanitizeId(form.nisp);
@@ -505,41 +627,14 @@
         throw new Error("Password minimal 6 karakter.");
       }
 
-      // Wajib terdaftar di daftar Whitelist NISP Developer
-      await this.verifyAllowedId("guru", nisp);
-
       const docId = "guru_" + nisp;
       const authEmail = `guru.${nisp.toLowerCase()}@kelaskita.app`;
+      const now = this.nowISO();
 
-      if (this.mode === "cloud" && this.auth) {
-        try {
-          const cred = await this.auth.createUserWithEmailAndPassword(authEmail, form.password);
-          const user = {
-            id: docId,
-            authUid: cred.user.uid,
-            authEmail,
-            role: "guru",
-            nisp,
-            namaLengkap: form.namaLengkap.trim(),
-            ttl: (form.ttl || "").trim(),
-            alamat: (form.alamat || "").trim(),
-            waliKelas: (form.waliKelas || "").trim().toUpperCase(),
-            noHp: (form.noHp || "").trim(),
-            password: form.password,
-            createdAt: this.nowISO()
-          };
-          await this.setDoc("users", docId, user);
-          await this.ensureCloudDefaults();
-          return user;
-        } catch (err) {
-          throw new Error(mapFirebaseAuthError(err));
-        }
-      }
-
-      const existing = await this.getById("users", docId);
-      if (existing) throw new Error("NISP tersebut sudah terdaftar. Silakan login.");
-      const user = {
+      const buildProfile = (authUid = "") => ({
         id: docId,
+        authUid,
+        authEmail,
         role: "guru",
         nisp,
         namaLengkap: form.namaLengkap.trim(),
@@ -548,10 +643,55 @@
         waliKelas: (form.waliKelas || "").trim().toUpperCase(),
         noHp: (form.noHp || "").trim(),
         password: form.password,
-        createdAt: this.nowISO()
-      };
+        approvalStatus: "pending",
+        suspended: false,
+        isPro: false,
+        proRequested: false,
+        createdAt: now
+      });
+
+      let user;
+      if (this.mode === "cloud" && this.auth) {
+        try {
+          const cred = await this.auth.createUserWithEmailAndPassword(authEmail, form.password);
+          user = buildProfile(cred.user.uid);
+          await this.setDoc("users", docId, user);
+          await this.setDoc("approval_status", docId, {
+            role: "guru", code: nisp, namaLengkap: user.namaLengkap, status: "pending", updatedAt: now
+          });
+          await this.sendClassNotification({
+            targetClass: null,
+            targetUserId: DEVELOPER_ACCOUNT.id,
+            type: "approval_request",
+            title: `📥 Persetujuan Guru Baru: ${user.namaLengkap}`,
+            body: `NISP ${nisp} (Wali ${user.waliKelas || "-"}) mendaftar dan menunggu persetujuan Developer.`,
+            refId: docId,
+            senderName: user.namaLengkap
+          });
+          await this.auth.signOut();
+          return { pending: true, user };
+        } catch (err) {
+          throw new Error(mapFirebaseAuthError(err));
+        }
+      }
+
+      const existing = await this.getById("users", docId);
+      if (existing) throw new Error("NISP tersebut sudah terdaftar. Silakan login.");
+      user = buildProfile("");
       await this.setDoc("users", docId, user);
-      return user;
+      await this.setDoc("approval_status", docId, {
+        role: "guru", code: nisp, namaLengkap: user.namaLengkap, status: "pending", updatedAt: now
+      });
+      await this.sendClassNotification({
+        targetClass: null,
+        targetUserId: DEVELOPER_ACCOUNT.id,
+        type: "approval_request",
+        title: `📥 Persetujuan Guru Baru: ${user.namaLengkap}`,
+        body: `NISP ${nisp} (Wali ${user.waliKelas || "-"}) mendaftar dan menunggu persetujuan Developer.`,
+        refId: docId,
+        senderName: user.namaLengkap
+      });
+      return { pending: true, user };
     }
 
     async registerSiswa(form) {
@@ -563,41 +703,14 @@
         throw new Error("Password minimal 6 karakter.");
       }
 
-      // Wajib terdaftar di daftar Whitelist NISN Developer
-      await this.verifyAllowedId("siswa", nisn);
-
       const docId = "siswa_" + nisn;
       const authEmail = `siswa.${nisn.toLowerCase()}@kelaskita.app`;
+      const now = this.nowISO();
 
-      if (this.mode === "cloud" && this.auth) {
-        try {
-          const cred = await this.auth.createUserWithEmailAndPassword(authEmail, form.password);
-          const user = {
-            id: docId,
-            authUid: cred.user.uid,
-            authEmail,
-            role: "siswa",
-            nisn,
-            namaLengkap: form.namaLengkap.trim(),
-            ttl: (form.ttl || "").trim(),
-            alamat: (form.alamat || "").trim(),
-            kelas: form.kelas.trim().toUpperCase(),
-            noHp: (form.noHp || "").trim(),
-            password: form.password,
-            createdAt: this.nowISO()
-          };
-          await this.setDoc("users", docId, user);
-          await this.ensureCloudDefaults();
-          return user;
-        } catch (err) {
-          throw new Error(mapFirebaseAuthError(err));
-        }
-      }
-
-      const existing = await this.getById("users", docId);
-      if (existing) throw new Error("NISN tersebut sudah terdaftar. Silakan login.");
-      const user = {
+      const buildProfile = (authUid = "") => ({
         id: docId,
+        authUid,
+        authEmail,
         role: "siswa",
         nisn,
         namaLengkap: form.namaLengkap.trim(),
@@ -606,68 +719,146 @@
         kelas: form.kelas.trim().toUpperCase(),
         noHp: (form.noHp || "").trim(),
         password: form.password,
-        createdAt: this.nowISO()
+        approvalStatus: "pending",
+        suspended: false,
+        createdAt: now
+      });
+
+      const notifyApprovers = async (user) => {
+        await this.setDoc("approval_status", docId, {
+          role: "siswa", code: nisn, namaLengkap: user.namaLengkap, kelas: user.kelas, status: "pending", updatedAt: now
+        });
+        await this.sendClassNotification({
+          targetClass: null,
+          targetUserId: DEVELOPER_ACCOUNT.id,
+          type: "approval_request",
+          title: `📥 Persetujuan Siswa Baru: ${user.namaLengkap}`,
+          body: `NISN ${nisn} (Kelas ${user.kelas}) mendaftar dan menunggu persetujuan Developer atau Guru.`,
+          refId: docId,
+          senderName: user.namaLengkap
+        });
+        // Kirim juga ke seluruh Guru agar siapa yang lebih dulu menyetujui bisa langsung memproses
+        await this.addDoc("notifications", {
+          targetClass: null,
+          targetUserId: "ROLE_GURU",
+          type: "approval_request",
+          title: `📥 Persetujuan Siswa Baru (${user.kelas}): ${user.namaLengkap}`,
+          body: `NISN ${nisn} mendaftar di Kelas ${user.kelas}. Ketuk untuk menyetujui pendaftaran.`,
+          refId: docId,
+          senderName: user.namaLengkap,
+          createdAt: now,
+          readBy: []
+        });
       };
+
+      let user;
+      if (this.mode === "cloud" && this.auth) {
+        try {
+          const cred = await this.auth.createUserWithEmailAndPassword(authEmail, form.password);
+          user = buildProfile(cred.user.uid);
+          await this.setDoc("users", docId, user);
+          await notifyApprovers(user);
+          await this.auth.signOut();
+          return { pending: true, user };
+        } catch (err) {
+          throw new Error(mapFirebaseAuthError(err));
+        }
+      }
+
+      const existing = await this.getById("users", docId);
+      if (existing) throw new Error("NISN tersebut sudah terdaftar. Silakan login.");
+      user = buildProfile("");
       await this.setDoc("users", docId, user);
-      return user;
+      await notifyApprovers(user);
+      return { pending: true, user };
     }
 
     async loginGuru(nisp, password) {
       const cleanNisp = sanitizeId(nisp);
-      // Wajib terdaftar di daftar Whitelist NISP Developer
-      await this.verifyAllowedId("guru", cleanNisp);
-
       const docId = "guru_" + cleanNisp;
+
+      const checkAccountState = async (profile) => {
+        if (!profile) throw new Error("Data profil Guru tidak ditemukan.");
+        if (profile.suspended) {
+          if (this.mode === "cloud" && this.auth) await this.auth.signOut();
+          throw new Error("Akun Anda sedang ditangguhkan (Suspended) oleh Developer. Silahkan hubungi Developer.");
+        }
+        if (profile.approvalStatus === "pending") {
+          if (this.mode === "cloud" && this.auth) await this.auth.signOut();
+          throw new Error("Pendaftaran NISP Anda masih menunggu persetujuan Developer.");
+        }
+        if (profile.approvalStatus === "rejected") {
+          if (this.mode === "cloud" && this.auth) await this.auth.signOut();
+          throw new Error("Maaf, pendaftaran NISP Anda ditolak oleh Developer.");
+        }
+        return profile;
+      };
 
       if (this.mode === "cloud" && this.auth) {
         const authEmail = `guru.${cleanNisp.toLowerCase()}@kelaskita.app`;
         try {
           await this.auth.signInWithEmailAndPassword(authEmail, password);
           const profile = await this.getById("users", docId);
-          if (!profile) {
-            throw new Error("Data profil Guru tidak ditemukan.");
-          }
+          await checkAccountState(profile);
           await this.ensureCloudDefaults();
           return profile;
         } catch (err) {
+          if (err && err.message && (err.message.includes("persetujuan") || err.message.includes("ditangguhkan") || err.message.includes("ditolak"))) {
+            throw err;
+          }
           throw new Error(mapFirebaseAuthError(err));
         }
       }
 
       const users = await this.getAll("users");
       const found = users.find((u) => u.role === "guru" && u.nisp === cleanNisp);
-      if (!found) throw new Error("Akun Guru dengan NISP tersebut tidak ditemukan. Silakan daftar terlebih dahulu.");
+      if (!found) throw new Error("NISP tidak terdaftar. Silahkan daftar terlebih dahulu.");
       if (found.password !== password) throw new Error("Password yang Anda masukkan salah.");
-      return found;
+      return checkAccountState(found);
     }
 
     async loginSiswa(nisn, password) {
       const cleanNisn = sanitizeId(nisn);
-      // Wajib terdaftar di daftar Whitelist NISN Developer
-      await this.verifyAllowedId("siswa", cleanNisn);
-
       const docId = "siswa_" + cleanNisn;
+
+      const checkAccountState = async (profile) => {
+        if (!profile) throw new Error("Data profil Siswa tidak ditemukan.");
+        if (profile.suspended) {
+          if (this.mode === "cloud" && this.auth) await this.auth.signOut();
+          throw new Error("Akun Anda sedang ditangguhkan (Suspended) oleh Developer. Silahkan hubungi Developer.");
+        }
+        if (profile.approvalStatus === "pending") {
+          if (this.mode === "cloud" && this.auth) await this.auth.signOut();
+          throw new Error("Pendaftaran NISN Anda masih menunggu persetujuan Guru atau Developer.");
+        }
+        if (profile.approvalStatus === "rejected") {
+          if (this.mode === "cloud" && this.auth) await this.auth.signOut();
+          throw new Error("Maaf, pendaftaran NISN Anda ditolak.");
+        }
+        return profile;
+      };
 
       if (this.mode === "cloud" && this.auth) {
         const authEmail = `siswa.${cleanNisn.toLowerCase()}@kelaskita.app`;
         try {
           await this.auth.signInWithEmailAndPassword(authEmail, password);
           const profile = await this.getById("users", docId);
-          if (!profile) {
-            throw new Error("Data profil Siswa tidak ditemukan.");
-          }
+          await checkAccountState(profile);
           await this.ensureCloudDefaults();
           return profile;
         } catch (err) {
+          if (err && err.message && (err.message.includes("persetujuan") || err.message.includes("ditangguhkan") || err.message.includes("ditolak"))) {
+            throw err;
+          }
           throw new Error(mapFirebaseAuthError(err));
         }
       }
 
       const users = await this.getAll("users");
       const found = users.find((u) => u.role === "siswa" && u.nisn === cleanNisn);
-      if (!found) throw new Error("Akun Siswa dengan NISN tersebut tidak ditemukan. Silakan daftar terlebih dahulu.");
+      if (!found) throw new Error("NISN tidak terdaftar. Silahkan daftar terlebih dahulu.");
       if (found.password !== password) throw new Error("Password yang Anda masukkan salah.");
-      return found;
+      return checkAccountState(found);
     }
 
     async loginDeveloper(email, password) {
@@ -1247,10 +1438,26 @@
       const seedAppConfig = [
         {
           id: "version",
-          latestVersion: "1.3.0",
-          downloadUrl: "https://github.com/hendroatmokoid-cmd/kelaskita-apk/releases/latest/download/KelasKita.apk",
-          releaseNotes: "Versi terbaru KelasKita dengan mode game soal, anti-curang, prestasi PDF & manajemen whitelist.",
+          latestVersion: "2.0.0",
+          downloadUrl: "https://github.com/hendroatmokoid-cmd/kelaskita-apk/releases/latest/download/KelasKita-Siswa.apk",
+          downloadUrlGuru: "https://github.com/hendroatmokoid-cmd/kelaskita-apk/releases/latest/download/KelasKita-Guru.apk",
+          downloadUrlSiswa: "https://github.com/hendroatmokoid-cmd/kelaskita-apk/releases/latest/download/KelasKita-Siswa.apk",
+          downloadUrlDeveloper: "https://github.com/hendroatmokoid-cmd/kelaskita-apk/releases/latest/download/KelasKita-Developer.apk",
+          releaseNotes: "KelasKita Suite v2.0.0 — 3 Aplikasi Terpisah (Guru, Siswa, Developer).",
           forceUpdate: false
+        },
+        {
+          id: "themes",
+          guru: { primary: "#1D4ED8", primaryDark: "#1E3A8A", appTitle: "KelasKita Guru", welcomeBanner: "" },
+          siswa: { primary: "#059669", primaryDark: "#065F46", appTitle: "KelasKita Siswa", welcomeBanner: "" },
+          developer: { primary: "#334155", primaryDark: "#0F172A", appTitle: "KelasKita Developer", welcomeBanner: "" }
+        },
+        {
+          id: "ai_pro",
+          enabled: true,
+          apiKey: "",
+          price: "Rp 25.000 / bulan",
+          paymentInfo: "Hubungi Developer (Hendro Atmoko) untuk aktivasi akun Guru Pro."
         }
       ];
 

@@ -134,7 +134,8 @@ public class MainActivity extends AppCompatActivity {
                         || host.contains("youtube.com")
                         || host.contains("youtube-nocookie.com")
                         || host.contains("youtu.be")
-                        || host.contains("drive.google.com")) {
+                        || host.contains("drive.google.com")
+                        || host.contains("generativelanguage.googleapis.com")) {
                     return false;
                 }
                 try {
@@ -209,7 +210,7 @@ public class MainActivity extends AppCompatActivity {
             }
         });
 
-        webView.loadUrl("https://appassets.androidplatform.net/assets/www/index.html");
+        webView.loadUrl("https://appassets.androidplatform.net/assets/www/index.html?app=" + BuildConfig.APP_ROLE);
     }
 
     @Override
