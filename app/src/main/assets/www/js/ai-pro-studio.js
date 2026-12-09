@@ -38,6 +38,21 @@
     return new Blob([buffer], { type: "audio/wav" });
   }
 
+  async function discoverAvailableModels(apiKey, filterFn) {
+    try {
+      const resp = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`);
+      if (!resp.ok) return [];
+      const data = await resp.json();
+      const list = Array.isArray(data.models) ? data.models : [];
+      return list
+        .filter((m) => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes("generateContent"))
+        .map((m) => String(m.name || "").replace(/^models\//, ""))
+        .filter(filterFn);
+    } catch (e) {
+      return [];
+    }
+  }
+
   async function callGeminiChat(apiKey, historyMessages, userPrompt) {
     if (!apiKey) {
       throw new Error("API Key AI belum dipasang oleh Developer.");
@@ -57,10 +72,15 @@
     });
     contents.push({ role: "user", parts: [{ text: userPrompt }] });
 
-    const models = ["gemini-2.5-flash", "gemini-2.0-flash"];
-    let lastErr = null;
+    // Prioritaskan model terbaru + deteksi otomatis dari API jika ada perubahan nama model di masa depan
+    const candidateModels = ["gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite"];
+    const discovered = await discoverAvailableModels(apiKey, (name) => /gemini/i.test(name) && !/tts|embedding|imagen|veo|vision/i.test(name));
+    discovered.forEach((m) => {
+      if (!candidateModels.includes(m)) candidateModels.push(m);
+    });
 
-    for (const model of models) {
+    let lastErr = null;
+    for (const model of candidateModels) {
       try {
         const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
         const resp = await fetch(url, {
@@ -89,42 +109,55 @@
       throw new Error("API Key AI belum dipasang oleh Developer.");
     }
     const promptText = `Bacakan naskah berikut dalam Bahasa Indonesia dengan gaya ${styleHint}:\n\n${text}`;
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=${encodeURIComponent(apiKey)}`;
-    const resp = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        contents: [{ parts: [{ text: promptText }] }],
-        generationConfig: {
-          responseModalities: ["AUDIO"],
-          speechConfig: {
-            voiceConfig: {
-              prebuiltVoiceConfig: { voiceName: voiceName || "Kore" }
-            }
-          }
-        }
-      })
+    const ttsModels = ["gemini-2.5-flash-preview-tts", "gemini-2.5-pro-preview-tts"];
+    const discoveredTts = await discoverAvailableModels(apiKey, (name) => /tts/i.test(name));
+    discoveredTts.forEach((m) => {
+      if (!ttsModels.includes(m)) ttsModels.push(m);
     });
-    const data = await resp.json();
-    if (!resp.ok) {
-      throw new Error((data.error && data.error.message) || `Gagal membuat audio TTS (HTTP ${resp.status})`);
+
+    let lastErr = null;
+    for (const model of ttsModels) {
+      try {
+        const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+        const resp = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: promptText }] }],
+            generationConfig: {
+              responseModalities: ["AUDIO"],
+              speechConfig: {
+                voiceConfig: {
+                  prebuiltVoiceConfig: { voiceName: voiceName || "Kore" }
+                }
+              }
+            }
+          })
+        });
+        const data = await resp.json();
+        if (!resp.ok) {
+          lastErr = new Error((data.error && data.error.message) || `HTTP ${resp.status}`);
+          continue;
+        }
+        const parts = data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts;
+        const inline = parts && parts.find((p) => p.inlineData && p.inlineData.data);
+        if (!inline) continue;
+        const mime = inline.inlineData.mimeType || "audio/L16;rate=24000";
+        if (mime.includes("L16") || mime.includes("pcm")) {
+          const rateMatch = mime.match(/rate=(\d+)/);
+          const rate = rateMatch ? parseInt(rateMatch[1], 10) : 24000;
+          const wavBlob = pcmBase64ToWavBlob(inline.inlineData.data, rate);
+          return URL.createObjectURL(wavBlob);
+        }
+        const bin = atob(inline.inlineData.data);
+        const arr = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+        return URL.createObjectURL(new Blob([arr], { type: mime }));
+      } catch (e) {
+        lastErr = e;
+      }
     }
-    const parts = data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts;
-    const inline = parts && parts.find((p) => p.inlineData && p.inlineData.data);
-    if (!inline) {
-      throw new Error("Respon audio TTS kosong.");
-    }
-    const mime = inline.inlineData.mimeType || "audio/L16;rate=24000";
-    if (mime.includes("L16") || mime.includes("pcm")) {
-      const rateMatch = mime.match(/rate=(\d+)/);
-      const rate = rateMatch ? parseInt(rateMatch[1], 10) : 24000;
-      const wavBlob = pcmBase64ToWavBlob(inline.inlineData.data, rate);
-      return URL.createObjectURL(wavBlob);
-    }
-    const bin = atob(inline.inlineData.data);
-    const arr = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
-    return URL.createObjectURL(new Blob([arr], { type: mime }));
+    throw lastErr || new Error("Gagal membuat audio TTS AI. Coba gunakan tombol Baca Cepat (Offline).");
   }
 
   function speakOfflineTTS(text, rate = 1.0) {
