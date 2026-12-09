@@ -73,10 +73,10 @@ jobs:
       - name: Publish Direct Download Release (3 APKs)
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.0.0
-          name: KelasKita Suite v2.0.0 (Guru, Siswa & Developer)
+          tag_name: v2.1.0
+          name: KelasKita Suite v2.1.0 (Guru, Siswa & Developer)
           body: |
-            **KelasKita Suite v2.0.0 — 3 Aplikasi Terpisah**
+            **KelasKita Suite v2.1.0 — 3 Aplikasi Terpisah**
             1. **`KelasKita-Guru.apk`** — Aplikasi khusus Guru (persetujuan Developer, slide info dashboard, buat materi/soal 1 lembar Word, setujui siswa, & fitur AI Pro Chat + TTS).
             2. **`KelasKita-Siswa.apk`** — Aplikasi khusus Siswa (persetujuan Developer/Guru, slide info dashboard, game soal anti-curang, cek jawaban salah, & prestasi PDF).
             3. **`KelasKita-Developer.apk`** — Aplikasi khusus Developer (kontrol penuh persetujuan akun, suspend pengguna, tema warna tiap aplikasi, pengaturan versi update, & aktivasi fitur AI Pro).
