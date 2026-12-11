@@ -140,6 +140,45 @@
     },
 
     /**
+     * Kompres gambar QRIS / Bukti Transfer (menjaga rasio asli, maks 560px, ~35-70 KB)
+     * Tetap tajam untuk di-scan QRIS & dibaca mutasi, tapi tetap hemat Firestore Spark!
+     */
+    compressPaymentImage(file, maxSide = 560, quality = 0.78) {
+      return new Promise((resolve, reject) => {
+        if (!file) return reject(new Error("File gambar tidak dipilih."));
+        const reader = new FileReader();
+        reader.onerror = () => reject(new Error("Gagal membaca file gambar."));
+        reader.onload = (e) => {
+          const img = new Image();
+          img.onerror = () => reject(new Error("Format gambar tidak didukung."));
+          img.onload = () => {
+            let w = img.width;
+            let h = img.height;
+            if (w > maxSide || h > maxSide) {
+              if (w >= h) {
+                h = Math.round((h * maxSide) / w);
+                w = maxSide;
+              } else {
+                w = Math.round((w * maxSide) / h);
+                h = maxSide;
+              }
+            }
+            const canvas = document.createElement("canvas");
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext("2d");
+            ctx.fillStyle = "#FFFFFF";
+            ctx.fillRect(0, 0, w, h);
+            ctx.drawImage(img, 0, 0, w, h);
+            resolve(canvas.toDataURL("image/jpeg", quality));
+          };
+          img.src = e.target.result;
+        };
+        reader.readAsDataURL(file);
+      });
+    },
+
+    /**
      * Parser cerdas 1-Lembar Microsoft Word -> Array Butir Soal Otomatis!
      * Mendukung copy-paste langsung dari MS Word / Google Docs / WhatsApp:
      *   1. Pertanyaan... (mendukung bold, rumus, gambar, tabel)
