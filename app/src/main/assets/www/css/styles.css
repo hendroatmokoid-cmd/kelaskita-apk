@@ -1829,7 +1829,88 @@ textarea.form-control { resize: vertical; min-height: 70px; }
 .subject-score-pill.mid { background: #FFFBEB; border-color: #FDE68A; color: #92400E; }
 .subject-score-pill.low { background: #FEF2F2; border-color: #FECACA; color: #991B1B; }
 
-
-
-
-
+/* ================= ANIMASI KEREN MENUNGGU JAWABAN AI ================= */
+.ai-thinking-card {
+  align-self: flex-start;
+  width: 92%;
+  max-width: 420px;
+  background: linear-gradient(135deg, #EFF6FF 0%, #F5F3FF 100%);
+  border: 1.5px solid #C7D2FE;
+  border-radius: 14px;
+  border-bottom-left-radius: 4px;
+  padding: 12px 13px;
+  box-shadow: 0 4px 14px rgba(79, 70, 229, 0.12);
+}
+.ai-think-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin-bottom: 9px;
+}
+.ai-think-orb {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #2563EB, #7C3AED, #EC4899);
+  background-size: 200% 200%;
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 15px;
+  flex-shrink: 0;
+  animation: aiOrbSpin 2.2s ease-in-out infinite, aiOrbGlow 1.8s ease-in-out infinite;
+}
+@keyframes aiOrbSpin {
+  0% { background-position: 0% 50%; transform: scale(1) rotate(0deg); }
+  50% { background-position: 100% 50%; transform: scale(1.1) rotate(180deg); }
+  100% { background-position: 0% 50%; transform: scale(1) rotate(360deg); }
+}
+@keyframes aiOrbGlow {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(99, 102, 241, 0.45); }
+  50% { box-shadow: 0 0 0 8px rgba(99, 102, 241, 0); }
+}
+.ai-think-title {
+  font-weight: 800;
+  font-size: 12.5px;
+  color: #312E81;
+}
+.ai-think-dots {
+  display: inline-flex;
+  gap: 4px;
+  margin-left: 4px;
+  vertical-align: middle;
+}
+.ai-think-dots span {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #2563EB, #7C3AED);
+  display: inline-block;
+  animation: aiDotBounce 1.2s infinite ease-in-out;
+}
+.ai-think-dots span:nth-child(2) { animation-delay: 0.18s; }
+.ai-think-dots span:nth-child(3) { animation-delay: 0.36s; }
+@keyframes aiDotBounce {
+  0%, 80%, 100% { transform: translateY(0) scale(0.75); opacity: 0.45; }
+  40% { transform: translateY(-5px) scale(1.1); opacity: 1; }
+}
+.ai-skel-bar {
+  height: 8px;
+  border-radius: 99px;
+  margin-top: 6px;
+  background: linear-gradient(90deg, #DBEAFE 25%, #EDE9FE 50%, #DBEAFE 75%);
+  background-size: 200% 100%;
+  animation: aiSkelShimmer 1.4s infinite linear;
+}
+@keyframes aiSkelShimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+.ai-tpl-box {
+  background: #F8FAFC;
+  border: 1px solid #CBD5E1;
+  border-radius: 12px;
+  padding: 9px 10px;
+  margin-bottom: 10px;
+}
