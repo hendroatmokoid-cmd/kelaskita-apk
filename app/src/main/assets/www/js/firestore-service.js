@@ -30,7 +30,9 @@
     "quizzes",
     "material_logs",
     "quiz_submissions",
-    "notifications"
+    "notifications",
+    "payments",
+    "api_key_pool"
   ];
 
   // Akun khusus developer (TIDAK ditampilkan di halaman login aplikasi)
@@ -540,8 +542,19 @@
         apiKey: "",
         priceAi: 100000,
         priceNotif: 75000,
-        bundleDiscountPct: 60,
-        paymentInfo: "Hubungi Developer (Hendro Atmoko) untuk aktivasi akun Guru Pro."
+        bundleDiscountPct: 35,
+        paymentInfo: "Transfer ke Rekening BCA / GoPay / OVO Developer lalu unggah bukti transfer di aplikasi.",
+        manualPayEnabled: true,
+        qrisImageUrl: "",
+        bankName: "BCA",
+        bankAccountNumber: "",
+        bankAccountHolder: "Hendro Atmoko",
+        gopayNumber: "",
+        ovoNumber: "",
+        ewalletHolder: "Hendro Atmoko",
+        waNumber: "",
+        defaultAiDays: 30,
+        defaultNotifDays: 30
       };
     }
 
@@ -551,10 +564,219 @@
         apiKey: (data.apiKey || "").trim(),
         priceAi: Math.max(0, Number(data.priceAi) || 100000),
         priceNotif: Math.max(0, Number(data.priceNotif) || 75000),
-        bundleDiscountPct: Math.max(0, Math.min(95, Number(data.bundleDiscountPct) || 60)),
+        bundleDiscountPct: Math.max(0, Math.min(95, Number(data.bundleDiscountPct) || 35)),
         paymentInfo: (data.paymentInfo || "").trim(),
+        manualPayEnabled: data.manualPayEnabled !== undefined ? !!data.manualPayEnabled : true,
+        qrisImageUrl: data.qrisImageUrl !== undefined ? String(data.qrisImageUrl) : "",
+        bankName: (data.bankName || "BCA").trim(),
+        bankAccountNumber: (data.bankAccountNumber || "").trim(),
+        bankAccountHolder: (data.bankAccountHolder || "").trim(),
+        gopayNumber: (data.gopayNumber || "").trim(),
+        ovoNumber: (data.ovoNumber || "").trim(),
+        ewalletHolder: (data.ewalletHolder || data.bankAccountHolder || "").trim(),
+        waNumber: (data.waNumber || "").trim(),
+        defaultAiDays: Math.max(1, parseInt(data.defaultAiDays, 10) || 30),
+        defaultNotifDays: Math.max(1, parseInt(data.defaultNotifDays, 10) || 30),
         updatedAt: this.nowISO()
       });
+    }
+
+    // ================= PEMBAYARAN LANGSUNG (QRIS PRIBADI + E-WALLET + REK BANK, 0% ADMIN) =================
+
+    async submitManualPayment({
+      guruUser,
+      plan = "bundle",
+      itemName = "Paket Bundel PRO",
+      baseAmount = 0,
+      uniqueCode = 0,
+      totalPay = 0,
+      method = "QRIS / Transfer Bank",
+      proofImage = "",
+      senderNote = "",
+      aiDays = 30,
+      notifDays = 30
+    }) {
+      const nowIso = this.nowISO();
+      const payId = `PAY_${Date.now()}_${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+      const doc = {
+        id: payId,
+        merchantRef: payId,
+        type: "manual",
+        guruId: guruUser.id,
+        guruName: guruUser.namaLengkap || "",
+        guruNisp: guruUser.nisp || "",
+        guruHp: guruUser.noHp || "",
+        plan,
+        itemName,
+        method,
+        paymentName: method,
+        amount: Number(baseAmount) || 0,
+        uniqueCode: Number(uniqueCode) || 0,
+        totalPay: Number(totalPay) || Number(baseAmount) || 0,
+        proofImage: proofImage || "",
+        senderNote: (senderNote || "").trim(),
+        aiDays: Math.max(1, parseInt(aiDays, 10) || 30),
+        notifDays: Math.max(1, parseInt(notifDays, 10) || 30),
+        status: "WAITING_CONFIRMATION",
+        activated: false,
+        createdAt: nowIso
+      };
+      await this.setDoc("payments", payId, doc);
+
+      await this.updateDoc("users", guruUser.id, {
+        proRequested: true,
+        proRequestedPlan: plan,
+        proRequestedAt: nowIso
+      });
+
+      await this.sendClassNotification({
+        targetClass: null,
+        targetUserId: DEVELOPER_ACCOUNT.id,
+        type: "pro_request",
+        title: `🧾 Bukti Bayar Masuk Rp ${doc.totalPay.toLocaleString("id-ID")}`,
+        body: `Guru ${guruUser.namaLengkap} mengirim bukti pembayaran ${itemName} via ${method}. Cek mutasi & klik 1 tombol untuk mengaktifkan PRO!`,
+        refId: payId,
+        senderName: guruUser.namaLengkap
+      });
+      return doc;
+    }
+
+    async approveManualPayment(paymentId, { aiDays = null, notifDays = null, autoClaimApiKey = true } = {}) {
+      const pay = await this.getById("payments", paymentId);
+      if (!pay) throw new Error("Data pembayaran tidak ditemukan.");
+      const guru = await this.getById("users", pay.guruId);
+      if (!guru) throw new Error("Akun guru tidak ditemukan.");
+
+      const nowMs = this.nowMs();
+      const nowIso = new Date(nowMs).toISOString();
+      const buyAi = pay.plan === "ai" || pay.plan === "bundle";
+      const buyNotif = pay.plan === "notif" || pay.plan === "bundle";
+
+      const useAiDays = Math.max(1, parseInt(aiDays !== null ? aiDays : pay.aiDays, 10) || 30);
+      const useNotifDays = Math.max(1, parseInt(notifDays !== null ? notifDays : pay.notifDays, 10) || 30);
+
+      // Pertahankan fitur lain jika guru sudah punya masa aktif yang berjalan
+      const prevAiActive = !!guru.proAiEnabled && (
+        guru.proAiForever || Number(guru.proAiDays) === 9999 ||
+        (guru.proAiExpiresAt && nowMs < new Date(guru.proAiExpiresAt).getTime())
+      );
+      const prevNotifActive = !!guru.proNotifEnabled && (
+        guru.proNotifForever || Number(guru.proNotifDays) === 9999 ||
+        (guru.proNotifExpiresAt && nowMs < new Date(guru.proNotifExpiresAt).getTime())
+      );
+
+      let customApiKey = null;
+      let claimedFromStock = false;
+      if (buyAi && autoClaimApiKey && !(guru.customApiKey && String(guru.customApiKey).trim())) {
+        const claimed = await this.claimApiKeyFromPool(guru.id, guru.namaLengkap);
+        if (claimed && claimed.apiKey) {
+          customApiKey = claimed.apiKey;
+          claimedFromStock = true;
+        }
+      }
+
+      await this.saveGuruProFeatures(guru.id, {
+        aiEnabled: buyAi ? true : prevAiActive,
+        aiDays: buyAi ? useAiDays : (Number(guru.proAiDays) || 30),
+        notifEnabled: buyNotif ? true : prevNotifActive,
+        notifDays: buyNotif ? useNotifDays : (Number(guru.proNotifDays) || 30),
+        customApiKey
+      });
+
+      await this.updateDoc("payments", paymentId, {
+        status: "PAID",
+        activated: true,
+        paidAt: nowIso,
+        paidAmount: Number(pay.totalPay || pay.amount) || 0,
+        claimedFromStock
+      });
+
+      return { claimedFromStock };
+    }
+
+    async rejectManualPayment(paymentId, reason = "Bukti transfer tidak cocok / mutasi belum masuk") {
+      const pay = await this.getById("payments", paymentId);
+      if (!pay) return false;
+      await this.updateDoc("payments", paymentId, {
+        status: "REJECTED",
+        rejectReason: reason,
+        rejectedAt: this.nowISO()
+      });
+      await this.sendClassNotification({
+        targetClass: null,
+        targetUserId: pay.guruId,
+        type: "warning",
+        title: "⚠️ Bukti Pembayaran Ditolak",
+        body: `Pembayaran ${pay.itemName} (Rp ${(pay.totalPay || pay.amount || 0).toLocaleString("id-ID")}) belum dapat diverifikasi: ${reason}. Silakan hubungi Developer.`,
+        refId: paymentId,
+        senderName: "Developer KelasKita"
+      });
+      return true;
+    }
+
+    // ================= GUDANG / STOK API KEY GEMINI (AUTO-ASSIGN PER GURU) =================
+
+    async addApiKeyStockBulk(rawText, labelPrefix = "") {
+      const lines = String(rawText || "")
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter((l) => l.length >= 10);
+      if (!lines.length) throw new Error("Masukkan minimal 1 API Key yang valid (1 baris = 1 API Key).");
+
+      const existing = await this.getAll("api_key_pool");
+      const existingSet = new Set(existing.map((x) => String(x.apiKey || "").trim()));
+      let added = 0;
+      let skipped = 0;
+      const now = this.nowISO();
+
+      for (const key of lines) {
+        if (existingSet.has(key)) {
+          skipped++;
+          continue;
+        }
+        existingSet.add(key);
+        const docId = this.generateId("akey");
+        await this.setDoc("api_key_pool", docId, {
+          apiKey: key,
+          label: (labelPrefix || "").trim(),
+          status: "available", // "available" | "assigned"
+          assignedToGuruId: "",
+          assignedToGuruName: "",
+          assignedAt: null,
+          createdAt: now
+        });
+        added++;
+      }
+      return { added, skipped };
+    }
+
+    async claimApiKeyFromPool(guruId, guruName) {
+      const all = await this.getAll("api_key_pool");
+      const avail = all
+        .filter((k) => k.status === "available" && k.apiKey)
+        .sort((a, b) => new Date(a.createdAt || 0) - new Date(b.createdAt || 0))[0];
+      if (!avail) return null;
+
+      await this.updateDoc("api_key_pool", avail.id, {
+        status: "assigned",
+        assignedToGuruId: guruId || "",
+        assignedToGuruName: guruName || "",
+        assignedAt: this.nowISO()
+      });
+      return avail;
+    }
+
+    async releaseApiKeyToPool(poolDocId) {
+      return this.updateDoc("api_key_pool", poolDocId, {
+        status: "available",
+        assignedToGuruId: "",
+        assignedToGuruName: "",
+        assignedAt: null
+      });
+    }
+
+    async deleteApiKeyFromPool(poolDocId) {
+      return this.deleteDoc("api_key_pool", poolDocId);
     }
 
     async approveUserAccount(userId, approverName) {
@@ -616,7 +838,7 @@
 
     async requestGuruProUpgrade(guruUser, selectedPlan = "bundle") {
       const now = this.nowISO();
-      const planLabels = { ai: "PRO AI (Chat & TTS)", notif: "PRO Notifikasi Siswa", bundle: "PAKET BUNDEL (AI + Notif · Diskon 60%)" };
+      const planLabels = { ai: "PRO AI (Chat & TTS)", notif: "PRO Notifikasi Siswa", bundle: "PAKET BUNDEL (AI + Notif · Diskon 35%)" };
       const label = planLabels[selectedPlan] || planLabels.bundle;
       await this.updateDoc("users", guruUser.id, {
         proRequested: true,
