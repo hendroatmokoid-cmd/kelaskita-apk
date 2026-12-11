@@ -265,7 +265,9 @@
     const normalTotal = priceAi + priceNotif;
     const bundlePrice = Math.round(normalTotal * (100 - discPct) / 100);
     const savedAmount = normalTotal - bundlePrice;
-    return { priceAi, priceNotif, discPct, normalTotal, bundlePrice, savedAmount };
+    const specialAiPrice = Math.round(priceAi * (100 - discPct) / 100);
+    const specialNotifPrice = Math.round(priceNotif * (100 - discPct) / 100);
+    return { priceAi, priceNotif, discPct, normalTotal, bundlePrice, savedAmount, specialAiPrice, specialNotifPrice };
   }
 
   function hasGuruProAI(user) {
@@ -308,12 +310,14 @@
     const startedAt = hasNew ? (isAi ? user.proAiStartedAt : user.proNotifStartedAt) : user.proStartedAt;
     const expiresAt = hasNew ? (isAi ? user.proAiExpiresAt : user.proNotifExpiresAt) : user.proExpiresAt;
     let label = "Tidak Aktif";
+    let periodeText = "";
     if (active) {
-      label = forever ? "♾️ Selamanya (9999)" : formatProRemaining(expiresAt);
+      label = forever ? "♾️ Selamanya" : formatProRemaining(expiresAt);
+      periodeText = forever ? "Selamanya" : `${days} hari · ${formatProRemaining(expiresAt)}`;
     } else if (expiresAt && DB.nowMs() >= new Date(expiresAt).getTime()) {
       label = "⌛ Masa Aktif Habis";
     }
-    return { active, forever, days, startedAt, expiresAt, label };
+    return { active, forever, days, startedAt, expiresAt, label, periodeText };
   }
 
   function getEffectiveGuruApiKey(user) {
@@ -612,10 +616,12 @@
     const cfg = state.aiProConfig || {};
     const pr = calcProPricing(cfg);
     const planMeta = {
-      bundle: { name: `Paket Bundel (AI + Notif · Diskon ${pr.discPct}%)`, amount: pr.bundlePrice },
-      ai: { name: "Paket PRO AI (Chat & TTS)", amount: pr.priceAi },
-      notif: { name: "Paket PRO Notifikasi Siswa", amount: pr.priceNotif }
-    }[plan] || { name: "Paket Bundel PRO", amount: pr.bundlePrice };
+      bundle: { dbPlan: "bundle", name: `Paket Bundel (AI + Notif · Diskon ${pr.discPct}%)`, amount: pr.bundlePrice },
+      ai: { dbPlan: "ai", name: "Paket PRO AI (Chat & TTS)", amount: pr.priceAi },
+      notif: { dbPlan: "notif", name: "Paket PRO Notifikasi Siswa", amount: pr.priceNotif },
+      ai_special: { dbPlan: "ai", name: `Penawaran Spesial PRO AI (Diskon ${pr.discPct}%)`, amount: pr.specialAiPrice },
+      notif_special: { dbPlan: "notif", name: `Penawaran Spesial PRO Notifikasi (Diskon ${pr.discPct}%)`, amount: pr.specialNotifPrice }
+    }[plan] || { dbPlan: "bundle", name: "Paket Bundel PRO", amount: pr.bundlePrice };
 
     const uniqueCode = Math.floor(101 + Math.random() * 388);
     const totalPay = (Number(planMeta.amount) || 0) + uniqueCode;
@@ -775,7 +781,7 @@
       try {
         await DB.submitManualPayment({
           guruUser: state.user,
-          plan,
+          plan: planMeta.dbPlan || plan,
           itemName: planMeta.name,
           baseAmount: planMeta.amount,
           uniqueCode,
@@ -807,9 +813,10 @@
     const effectiveKey = getEffectiveGuruApiKey(state.user);
     const usingPersonalKey = !!(state.user && state.user.customApiKey && state.user.customApiKey.trim());
 
-    // Jika Guru belum memiliki PRO AI -> Tampilkan halaman luas Penawaran 3 Paket PRO
+    // Jika Guru belum memiliki PRO AI -> Tampilkan halaman penawaran cerdas
     if (!hasAI) {
       const alreadyReq = !!(state.user && state.user.proRequested);
+      const notifInfo = getGuruProFeatureInfo(state.user, "notif");
       const myWaitingPay = (state.payments || [])
         .filter((p) => p.guruId === state.user.id && String(p.status || "").toUpperCase() === "WAITING_CONFIRMATION")
         .sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0))[0];
@@ -838,47 +845,67 @@
           ` : ""}
 
           ${hasNotif ? `
-            <div class="alert-box alert-success" style="font-size:12px;">
-              ✅ Paket <b>PRO Notifikasi Siswa</b> Anda saat ini AKTIF (${esc(getGuruProFeatureInfo(state.user, "notif").label)}). Anda dapat menambah Paket AI atau Bundel!
+            <!-- PENAWARAN SPESIAL KHUSUS PEMILIK NOTIF AKTIF (BUNDEL DIHILANGKAN) -->
+            <div class="pro-plan-card plan-bundle">
+              <div class="plan-discount-tag">🎁 DISKON SPESIAL ${pr.discPct}%</div>
+              <div style="font-weight:900;font-size:15px;color:#92400E;">🎁 Penawaran Spesial Untuk Anda: Paket PRO AI Diskon ${pr.discPct}%!</div>
+              <div style="font-size:12px;color:#78350F;margin:4px 0 8px;">
+                Karena <b>Fitur Notif Anda sudah aktif</b>, Anda berhak mendapatkan potongan spesial <b>${pr.discPct}%</b> untuk melengkapi akun dengan:<br/>
+                • <b>AI Chat Guru MTs:</b> Buat materi, RPP &amp; 10 soal otomatis tanpa markdown!<br/>
+                • <b>AI TTS Studio:</b> Ubah naskah materi menjadi audio narasi .WAV!<br/>
+                • <b>Lencana PRO Emas</b> mendampingi Centang Biru di profil Anda!
+              </div>
+              <div style="margin-bottom:10px;">
+                <span class="price-strike">${formatRupiah(pr.priceAi)}</span>
+                <span class="price-main" style="color:#B45309;">${formatRupiah(pr.specialAiPrice)}</span>
+                <span class="pill pill-red" style="margin-left:6px;">Hemat ${formatRupiah(pr.priceAi - pr.specialAiPrice)}</span>
+              </div>
+              <button type="button" class="btn btn-warning btn-block" data-manual-plan="ai_special">💳 Ambil Penawaran Spesial PRO AI (${formatRupiah(pr.specialAiPrice)})</button>
             </div>
-          ` : ""}
 
-          <!-- PAKET BUNDEL DISKON -->
-          <div class="pro-plan-card plan-bundle">
-            <div class="plan-discount-tag">🔥 DISKON ${pr.discPct}%</div>
-            <div style="font-weight:900;font-size:15.5px;color:#92400E;">👑 PAKET BUNDEL LENGKAP (AI + Notifikasi)</div>
-            <div style="font-size:12px;color:#78350F;margin:4px 0 8px;">
-              • <b>AI Chat Guru MTs:</b> Buat materi, RPP &amp; 10 soal otomatis tanpa markdown!<br/>
-              • <b>AI TTS Studio:</b> Ubah naskah materi menjadi audio narasi .WAV!<br/>
-              • <b>Notifikasi Push &amp; Centang Biru:</b> Kirim materi &amp; soal otomatis berdering di HP siswa!
+            <!-- STATUS NOTIF SUDAH AKTIF (TANPA TOMBOL BELI & TANPA KODE 9999) -->
+            <div class="pro-plan-card" style="border-color:#10B981;background:#ECFDF5;">
+              <div style="font-weight:800;font-size:14.5px;color:#065F46;">🔔 Paket PRO Notifikasi Push Siswa</div>
+              <div style="font-size:12.5px;color:#047857;font-weight:800;margin-top:6px;">
+                ✅ Fitur Notif telah aktif (${esc(notifInfo.periodeText)})
+              </div>
             </div>
-            <div style="margin-bottom:10px;">
-              <span class="price-strike">${formatRupiah(pr.normalTotal)}</span>
-              <span class="price-main" style="color:#B45309;">${formatRupiah(pr.bundlePrice)}</span>
-              <span class="pill pill-red" style="margin-left:6px;">Hemat ${formatRupiah(pr.savedAmount)}</span>
+          ` : `
+            <!-- BELUM BELI KEDUANYA: TAMPILKAN BUNDEL + AI + NOTIF -->
+            <div class="pro-plan-card plan-bundle">
+              <div class="plan-discount-tag">🔥 DISKON ${pr.discPct}%</div>
+              <div style="font-weight:900;font-size:15.5px;color:#92400E;">👑 PAKET BUNDEL LENGKAP (AI + Notifikasi)</div>
+              <div style="font-size:12px;color:#78350F;margin:4px 0 8px;">
+                • <b>AI Chat Guru MTs:</b> Buat materi, RPP &amp; 10 soal otomatis tanpa markdown!<br/>
+                • <b>AI TTS Studio:</b> Ubah naskah materi menjadi audio narasi .WAV!<br/>
+                • <b>Notifikasi Push &amp; Centang Biru:</b> Kirim materi &amp; soal otomatis berdering di HP siswa!
+              </div>
+              <div style="margin-bottom:10px;">
+                <span class="price-strike">${formatRupiah(pr.normalTotal)}</span>
+                <span class="price-main" style="color:#B45309;">${formatRupiah(pr.bundlePrice)}</span>
+                <span class="pill pill-red" style="margin-left:6px;">Hemat ${formatRupiah(pr.savedAmount)}</span>
+              </div>
+              <button type="button" class="btn btn-warning btn-block" data-manual-plan="bundle">💳 Bayar via BCA / GoPay / OVO</button>
             </div>
-            <button type="button" class="btn btn-warning btn-block" data-manual-plan="bundle">💳 Bayar via BCA / GoPay / OVO</button>
-          </div>
 
-          <!-- PAKET AI SAJA -->
-          <div class="pro-plan-card">
-            <div style="font-weight:800;font-size:14.5px;">✨ Paket PRO AI (Chat &amp; TTS)</div>
-            <div style="font-size:12px;color:var(--text-muted);margin:3px 0 8px;">Akses penuh halaman khusus AI Chat Guru MTs &amp; Studio Suara AI TTS + Badge PRO.</div>
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
-              <span class="price-main">${formatRupiah(pr.priceAi)}</span>
-              <button type="button" class="btn btn-sm btn-primary" data-manual-plan="ai">💳 Bayar BCA / GoPay / OVO</button>
+            <div class="pro-plan-card">
+              <div style="font-weight:800;font-size:14.5px;">✨ Paket PRO AI (Chat &amp; TTS)</div>
+              <div style="font-size:12px;color:var(--text-muted);margin:3px 0 8px;">Akses penuh halaman khusus AI Chat Guru MTs &amp; Studio Suara AI TTS + Badge PRO.</div>
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+                <span class="price-main">${formatRupiah(pr.priceAi)}</span>
+                <button type="button" class="btn btn-sm btn-primary" data-manual-plan="ai">💳 Bayar BCA / GoPay / OVO</button>
+              </div>
             </div>
-          </div>
 
-          <!-- PAKET NOTIFIKASI SAJA -->
-          <div class="pro-plan-card">
-            <div style="font-weight:800;font-size:14.5px;">🔔 Paket PRO Notifikasi Push Siswa</div>
-            <div style="font-size:12px;color:var(--text-muted);margin:3px 0 8px;">Setiap materi &amp; soal otomatis mengirim notifikasi push ke HP siswa + Ikon Centang Biru.</div>
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
-              <span class="price-main">${formatRupiah(pr.priceNotif)}</span>
-              <button type="button" class="btn btn-sm btn-purple" data-manual-plan="notif">💳 Bayar BCA / GoPay / OVO</button>
+            <div class="pro-plan-card">
+              <div style="font-weight:800;font-size:14.5px;">🔔 Paket PRO Notifikasi Push Siswa</div>
+              <div style="font-size:12px;color:var(--text-muted);margin:3px 0 8px;">Setiap materi &amp; soal otomatis mengirim notifikasi push ke HP siswa + Ikon Centang Biru.</div>
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+                <span class="price-main">${formatRupiah(pr.priceNotif)}</span>
+                <button type="button" class="btn btn-sm btn-purple" data-manual-plan="notif">💳 Bayar BCA / GoPay / OVO</button>
+              </div>
             </div>
-          </div>
+          `}
 
           <div style="font-size:12px;color:#334155;background:#F8FAFC;padding:10px;border-radius:10px;margin-top:8px;">
             <b>Informasi Pembayaran &amp; Aktivasi:</b><br/>${esc(cfg.paymentInfo || "Transfer ke BCA / GoPay / OVO lalu unggah bukti bayar di atas.")}
@@ -903,15 +930,26 @@
             <div>
               <h3 class="card-title">✨ Studio AI Guru PRO</h3>
               <div style="font-size:11.5px;color:var(--emerald);font-weight:700;">
-                👑 AI: ${aiInfo.forever ? "♾️ Selamanya" : `s/d ${formatShortDate(aiInfo.expiresAt)} (${esc(aiInfo.label)})`}
-                · ${usingPersonalKey ? "🔑 API Key Khusus" : "🌐 API Key Global"}
+                ✅ Fitur AI Pro telah aktif (${esc(aiInfo.periodeText)}) · ${usingPersonalKey ? "🔑 API Key Khusus" : "🌐 API Key Global"}
               </div>
-              <div style="font-size:11px;color:var(--text-muted);margin-top:2px;">
-                🔔 Notif Siswa: <b>${notifInfo.active ? (notifInfo.forever ? "♾️ Selamanya" : `Aktif (${esc(notifInfo.label)})`) : "Tidak Aktif"}</b>
+              <div style="font-size:11px;color:${notifInfo.active ? "#047857" : "var(--text-muted)"};font-weight:${notifInfo.active ? "700" : "500"};margin-top:2px;">
+                ${notifInfo.active ? `✅ Fitur Notif telah aktif (${esc(notifInfo.periodeText)})` : "🔔 Fitur Notif Siswa: Belum aktif"}
               </div>
             </div>
             <button type="button" class="btn btn-xs btn-outline" id="ai-page-back">← Beranda</button>
           </div>
+
+          ${!notifInfo.active ? `
+            <div style="background:linear-gradient(135deg,#F5F3FF,#EDE9FE);border:1.5px solid #A78BFA;border-radius:11px;padding:9px 11px;margin-bottom:10px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+              <div style="flex:1;min-width:170px;">
+                <div style="font-weight:900;font-size:12px;color:#5B21B6;">🎁 Penawaran Spesial Untuk Anda: Paket PRO Notif Diskon ${pr.discPct}%!</div>
+                <div style="font-size:11px;color:#4C1D95;">
+                  Notif push otomatis ke HP siswa + Centang Biru: <span style="text-decoration:line-through;opacity:.7;">${formatRupiah(pr.priceNotif)}</span> <b>${formatRupiah(pr.specialNotifPrice)}</b>
+                </div>
+              </div>
+              <button type="button" class="btn btn-xs btn-purple" id="btn-special-notif-upgrade">💳 Aktifkan Notif</button>
+            </div>
+          ` : ""}
 
           <div class="subtabs" style="margin-bottom:0;">
             <button type="button" class="subtab-btn ${isChat ? "active" : ""}" id="ai-tab-chat">💬 AI Chat Guru</button>
@@ -1005,6 +1043,8 @@
     `;
 
     document.getElementById("ai-page-back").onclick = () => { state.tab = "home"; renderGuruShell(); };
+    const specNotifBtn = document.getElementById("btn-special-notif-upgrade");
+    if (specNotifBtn) specNotifBtn.onclick = () => openManualPaymentModal("notif_special");
     document.getElementById("ai-tab-chat").onclick = () => { state.aiTab = "chat"; renderGuruAiProPage(container); };
     document.getElementById("ai-tab-tts").onclick = () => { state.aiTab = "tts"; renderGuruAiProPage(container); };
 
@@ -2141,21 +2181,30 @@
     ];
 
     const aiEnabled = !!(state.aiProConfig && state.aiProConfig.enabled);
-    const isPro = isGuruProActive(state.user);
+    const hasAI = hasGuruProAI(state.user);
+    const hasNotif = hasGuruProNotif(state.user);
     const pr = calcProPricing(state.aiProConfig || {});
 
     container.innerHTML = `
       ${renderUpdateBannerHtml()}
       ${renderPromoSliderHtml("guru-promo-slider", guruSlides)}
 
-      ${aiEnabled && !isPro ? `
+      ${aiEnabled && !(hasAI && hasNotif) ? `
         <div class="card" style="background:linear-gradient(135deg,#FFFBEB,#FEF3C7);border-color:#FCD34D;">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
             <div>
-              <div style="font-weight:900;color:#92400E;font-size:13.5px;">👑 Upgrade Guru PRO (AI + Notif · Diskon ${pr.discPct}%!)</div>
-              <div style="font-size:11.5px;color:#78350F;">Bundel AI &amp; Notifikasi hanya <b>${formatRupiah(pr.bundlePrice)}</b> (Normal ${formatRupiah(pr.normalTotal)})!</div>
+              ${(!hasAI && !hasNotif) ? `
+                <div style="font-weight:900;color:#92400E;font-size:13.5px;">👑 Upgrade Guru PRO (AI + Notif · Diskon ${pr.discPct}%!)</div>
+                <div style="font-size:11.5px;color:#78350F;">Bundel AI &amp; Notifikasi hanya <b>${formatRupiah(pr.bundlePrice)}</b> (Normal ${formatRupiah(pr.normalTotal)})!</div>
+              ` : (hasNotif && !hasAI ? `
+                <div style="font-weight:900;color:#92400E;font-size:13px;">🎁 Penawaran Spesial: Paket PRO AI Diskon ${pr.discPct}%!</div>
+                <div style="font-size:11.5px;color:#78350F;">Khusus pemilik Notif aktif: hanya <b>${formatRupiah(pr.specialAiPrice)}</b> (Normal ${formatRupiah(pr.priceAi)})!</div>
+              ` : `
+                <div style="font-weight:900;color:#92400E;font-size:13px;">🎁 Penawaran Spesial: Paket PRO Notif Diskon ${pr.discPct}%!</div>
+                <div style="font-size:11.5px;color:#78350F;">Khusus pemilik AI Pro aktif: hanya <b>${formatRupiah(pr.specialNotifPrice)}</b> (Normal ${formatRupiah(pr.priceNotif)})!</div>
+              `)}
             </div>
-            <button type="button" class="btn btn-xs btn-warning" id="btn-home-pro-offer">Lihat Paket</button>
+            <button type="button" class="btn btn-xs btn-warning" id="btn-home-pro-offer">${hasAI && !hasNotif ? "Ambil Promo" : "Lihat Paket"}</button>
           </div>
         </div>
       ` : ""}
@@ -2224,7 +2273,12 @@
     mountPromoSlider("guru-promo-slider", guruSlides);
     bindUpdateButtons(container);
     const homeProBtn = document.getElementById("btn-home-pro-offer");
-    if (homeProBtn) homeProBtn.onclick = () => { state.tab = "ai_pro"; renderGuruShell(); };
+    if (homeProBtn) {
+      homeProBtn.onclick = () => {
+        if (hasAI && !hasNotif) openManualPaymentModal("notif_special");
+        else { state.tab = "ai_pro"; renderGuruShell(); }
+      };
+    }
 
     container.querySelectorAll("[data-guru-approve]").forEach((btn) => {
       btn.onclick = async () => {
@@ -4631,8 +4685,8 @@
           const aiF = getGuruProFeatureInfo(u, "ai");
           const nfF = getGuruProFeatureInfo(u, "notif");
           return `
-            <div class="track-row"><span class="track-sub">✨ PRO AI</span><span class="pill ${aiF.active ? "pill-green" : "pill-gray"}">${aiF.active ? esc(aiF.label) : "Nonaktif"}</span></div>
-            <div class="track-row"><span class="track-sub">🔔 PRO Notif</span><span class="pill ${nfF.active ? "pill-purple" : "pill-gray"}">${nfF.active ? esc(nfF.label) : "Nonaktif"}</span></div>
+            <div class="track-row"><span class="track-sub">✨ PRO AI</span><span class="pill ${aiF.active ? "pill-green" : "pill-gray"}">${aiF.active ? `Aktif (${esc(aiF.periodeText)})` : "Nonaktif"}</span></div>
+            <div class="track-row"><span class="track-sub">🔔 PRO Notif</span><span class="pill ${nfF.active ? "pill-purple" : "pill-gray"}">${nfF.active ? `Aktif (${esc(nfF.periodeText)})` : "Nonaktif"}</span></div>
           `;
         })() : ""}
         <div class="track-row"><span class="track-sub">Versi Aplikasi</span><b>v${esc(APP_INFO.version)}</b></div>
