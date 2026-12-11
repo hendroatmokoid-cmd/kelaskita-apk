@@ -245,7 +245,7 @@
 
   const APP_INFO = {
     name: APP_MODE === "guru" ? "KelasKita Guru" : (APP_MODE === "siswa" ? "KelasKita Siswa" : "KelasKita Developer"),
-    version: "2.2.0",
+    version: "2.2.1",
     creator: "Hendro Atmoko",
     address: "Kemasan RT 02 RW 03",
     postalCode: "57555",
@@ -923,6 +923,22 @@
     const isChat = state.aiTab === "chat";
     const aiInfo = getGuruProFeatureInfo(state.user, "ai");
     const notifInfo = getGuruProFeatureInfo(state.user, "notif");
+    const allMtsSubjects = (state.subjects && state.subjects.length)
+      ? state.subjects
+      : [
+        { name: "Al-Qur'an Hadis" }, { name: "Akidah Akhlak" }, { name: "Fikih" },
+        { name: "Sejarah Kebudayaan Islam (SKI)" }, { name: "Bahasa Arab" },
+        { name: "Pendidikan Pancasila (PPKn)" }, { name: "Bahasa Indonesia" },
+        { name: "Matematika" }, { name: "IPA (Ilmu Pengetahuan Alam)" },
+        { name: "IPS (Ilmu Pengetahuan Sosial)" }, { name: "Bahasa Inggris" },
+        { name: "Seni Budaya & Prakarya" }, { name: "PJOK (Penjasorkes)" },
+        { name: "Informatika (TIK)" }, { name: "Bahasa Jawa / Muatan Lokal" },
+        { name: "Tahfidz Al-Qur'an" }
+      ];
+    const selAiSubj = state.aiTplSubject || allMtsSubjects[0].name;
+    const selAiGrade = state.aiTplGrade || "7";
+    const selAiTopic = state.aiTplTopic || "";
+
     container.innerHTML = `
       <div class="ai-fullpage-wrap">
         <div class="card" style="margin-bottom:10px;">
@@ -930,7 +946,7 @@
             <div>
               <h3 class="card-title">✨ Studio AI Guru PRO</h3>
               <div style="font-size:11.5px;color:var(--emerald);font-weight:700;">
-                ✅ Fitur AI Pro telah aktif (${esc(aiInfo.periodeText)}) · ${usingPersonalKey ? "🔑 API Key Khusus" : "🌐 API Key Global"}
+                ✅ Fitur AI Pro telah aktif (${esc(aiInfo.periodeText)})
               </div>
               <div style="font-size:11px;color:${notifInfo.active ? "#047857" : "var(--text-muted)"};font-weight:${notifInfo.active ? "700" : "500"};margin-top:2px;">
                 ${notifInfo.active ? `✅ Fitur Notif telah aktif (${esc(notifInfo.periodeText)})` : "🔔 Fitur Notif Siswa: Belum aktif"}
@@ -959,26 +975,44 @@
 
         ${!effectiveKey ? `
           <div class="alert-box alert-danger">
-            ⚠️ API Key AI belum dipasang oleh Developer. Hubungi Developer untuk mengisi API Key Global atau API Key khusus akun Anda.
+            ⚠️ Layanan AI sedang belum dikonfigurasi oleh Developer. Silakan hubungi Developer.
           </div>
         ` : ""}
 
         ${isChat ? `
           <div class="card" style="flex:1;display:flex;flex-direction:column;">
-            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;">
-              <button type="button" class="demo-chip" data-ai-tpl="Buatkan materi pelajaran Matematika MTs kelas 8 tentang Teorema Pythagoras yang jelas untuk siswa MTs beserta contoh soal.">📘 Materi MTs</button>
-              <button type="button" class="demo-chip" data-ai-tpl="Buatkan materi pelajaran Fikih MTs kelas 7 tentang Thaharah (Bersuci) yang mudah dipahami siswa MTs beserta contoh sehari-hari.">🕌 Materi Fikih/PAI</button>
-              <button type="button" class="demo-chip" data-ai-tpl="Buatkan 10 soal pilihan ganda IPA MTs kelas 7 beserta pilihan A B C D dan Kunci jawaban siap copy-paste.">📝 10 Soal PG MTs</button>
-              <button type="button" class="demo-chip" data-ai-tpl="Buatkan Modul Ajar atau RPP singkat 1 pertemuan untuk siswa MTs kelas 8 mata pelajaran Sejarah Kebudayaan Islam (SKI).">📋 Modul Ajar MTs</button>
-              ${state.aiChatMessages.length ? `<button type="button" class="demo-chip" id="btn-ai-clear" style="color:var(--danger);">🗑️ Bersihkan Chat</button>` : ""}
+            <!-- GENERATOR TEMPLATE CEPAT SEMUA MAPEL MTS -->
+            <div class="ai-tpl-box">
+              <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
+                <span style="font-size:11.5px;font-weight:800;color:#1E3A8A;">⚡ Template Cepat Semua Mapel MTs (1 Klik)</span>
+                ${state.aiChatMessages.length ? `<button type="button" class="btn btn-xs btn-outline" id="btn-ai-clear" style="color:var(--danger);padding:2px 7px;font-size:10.5px;">🗑️ Bersihkan Chat</button>` : ""}
+              </div>
+              <div style="display:grid;grid-template-columns:1.5fr 0.7fr;gap:6px;margin-bottom:6px;">
+                <select class="form-control" id="ai-tpl-subj" style="padding:6px 8px;font-size:12px;">
+                  ${allMtsSubjects.map((s) => `<option value="${esc(s.name)}" ${s.name === selAiSubj ? "selected" : ""}>${esc(s.icon ? s.icon + " " : "")}${esc(s.name)}</option>`).join("")}
+                </select>
+                <select class="form-control" id="ai-tpl-grade" style="padding:6px 8px;font-size:12px;">
+                  <option value="7" ${selAiGrade === "7" ? "selected" : ""}>Kelas 7</option>
+                  <option value="8" ${selAiGrade === "8" ? "selected" : ""}>Kelas 8</option>
+                  <option value="9" ${selAiGrade === "9" ? "selected" : ""}>Kelas 9</option>
+                </select>
+              </div>
+              <input type="text" class="form-control" id="ai-tpl-topic" value="${esc(selAiTopic)}" placeholder="Topik / Bab (opsional, misal: Thaharah, Pythagoras, Teks Berita)..." style="padding:6px 8px;font-size:12px;margin-bottom:7px;" />
+              <div style="display:flex;gap:5px;flex-wrap:wrap;">
+                <button type="button" class="demo-chip" data-ai-quick="materi" style="background:#EFF6FF;border-color:#93C5FD;color:#1D4ED8;" ${state.aiBusy ? "disabled" : ""}>📘 Buat Materi Lengkap</button>
+                <button type="button" class="demo-chip" data-ai-quick="soal_pg" style="background:#F5F3FF;border-color:#C4B5FD;color:#6D28D9;" ${state.aiBusy ? "disabled" : ""}>📝 Buat 10 Soal PG + Kunci</button>
+                <button type="button" class="demo-chip" data-ai-quick="soal_uraian" style="background:#ECFDF5;border-color:#6EE7B7;color:#047857;" ${state.aiBusy ? "disabled" : ""}>✏️ 5 Soal Uraian + Kunci</button>
+                <button type="button" class="demo-chip" data-ai-quick="rpp" style="background:#FFFBEB;border-color:#FCD34D;color:#92400E;" ${state.aiBusy ? "disabled" : ""}>📋 Modul Ajar / RPP</button>
+                <button type="button" class="demo-chip" data-ai-quick="ringkasan" ${state.aiBusy ? "disabled" : ""}>🧩 Ringkasan &amp; Latihan</button>
+              </div>
             </div>
 
             <div class="ai-chat-box-full" id="ai-chat-history">
-              ${state.aiChatMessages.length === 0
-                ? `<div style="text-align:center;color:var(--text-muted);font-size:13px;padding:40px 14px;">
+              ${state.aiChatMessages.length === 0 && !state.aiBusy
+                ? `<div style="text-align:center;color:var(--text-muted);font-size:13px;padding:34px 14px;">
                     <div style="font-size:38px;margin-bottom:8px;">🤖</div>
                     <b>Halo ${esc(state.user.namaLengkap)}!</b><br/>
-                    Tanyakan apa saja atau minta buatkan materi pelajaran, RPP, dan 10 soal otomatis.<br/>
+                    Pilih Mata Pelajaran &amp; Kelas MTs di atas lalu klik tombol cepat, atau ketik perintah bebas di bawah.<br/>
                     <span style="font-size:11.5px;">Jawaban tampil bersih tanpa simbol markdown, siap langsung dikirim ke Materi atau 1 Lembar Soal!</span>
                   </div>`
                 : state.aiChatMessages.map((m, i) => `
@@ -993,7 +1027,23 @@
                     ` : ""}
                   </div>
                 `).join("")}
-              ${state.aiBusy ? `<div class="ai-msg ai-msg-bot">⏳ AI sedang menyusun jawaban bersih untuk Anda...</div>` : ""}
+              ${state.aiBusy ? `
+                <div class="ai-thinking-card">
+                  <div class="ai-think-head">
+                    <div class="ai-think-orb">✨</div>
+                    <div>
+                      <div class="ai-think-title">
+                        Asisten AI MTs sedang berpikir
+                        <span class="ai-think-dots"><span></span><span></span><span></span></span>
+                      </div>
+                      <div style="font-size:11px;color:#4F46E5;">Menyusun materi / soal bersih siap pakai...</div>
+                    </div>
+                  </div>
+                  <div class="ai-skel-bar" style="width:94%;"></div>
+                  <div class="ai-skel-bar" style="width:78%;"></div>
+                  <div class="ai-skel-bar" style="width:62%;"></div>
+                </div>
+              ` : ""}
             </div>
 
             <form id="ai-chat-form" style="display:flex;gap:8px;margin-top:auto;">
@@ -1054,8 +1104,36 @@
       const clrBtn = document.getElementById("btn-ai-clear");
       if (clrBtn) clrBtn.onclick = () => { state.aiChatMessages = []; renderGuruAiProPage(container); };
 
-      container.querySelectorAll("[data-ai-tpl]").forEach((ch) => {
-        ch.onclick = () => { document.getElementById("ai-chat-input").value = ch.dataset.aiTpl; };
+      const subjSel = document.getElementById("ai-tpl-subj");
+      const gradeSel = document.getElementById("ai-tpl-grade");
+      const topicInp = document.getElementById("ai-tpl-topic");
+      if (subjSel) subjSel.onchange = () => { state.aiTplSubject = subjSel.value; };
+      if (gradeSel) gradeSel.onchange = () => { state.aiTplGrade = gradeSel.value; };
+      if (topicInp) topicInp.oninput = () => { state.aiTplTopic = topicInp.value; };
+
+      container.querySelectorAll("[data-ai-quick]").forEach((btn) => {
+        btn.onclick = () => {
+          const subj = (subjSel && subjSel.value) || "Matematika";
+          const grade = (gradeSel && gradeSel.value) || "7";
+          const topic = (topicInp && topicInp.value.trim()) ? ` tentang "${topicInp.value.trim()}"` : " (pilih bab utama kurikulum MTs terbaru)";
+          const prompts = {
+            materi: `Buatkan materi pelajaran ${subj} MTs Kelas ${grade}${topic} yang lengkap, runtut, mudah dipahami siswa MTs, lengkap dengan tujuan pembelajaran, penjelasan inti, contoh dalam kehidupan sehari-hari, dan rangkuman.`,
+            soal_pg: `Buatkan 10 soal pilihan ganda mata pelajaran ${subj} MTs Kelas ${grade}${topic}. Gunakan format nomor 1. sampai 10., pilihan A. B. C. D., dan baris Kunci: A pada setiap soal agar siap langsung dimasukkan ke 1 Lembar Soal.`,
+            soal_uraian: `Buatkan 5 soal uraian / esai mata pelajaran ${subj} MTs Kelas ${grade}${topic} beserta kunci jawaban singkat dan pedoman penskoran.`,
+            rpp: `Buatkan Modul Ajar / RPP singkat 1 pertemuan untuk mata pelajaran ${subj} MTs Kelas ${grade}${topic} lengkap dengan tujuan pembelajaran, langkah kegiatan (pendahuluan, inti, penutup), dan asesmen.`,
+            ringkasan: `Buatkan ringkasan poin-poin penting, istilah kunci (glosarium), dan 5 latihan cepat untuk mata pelajaran ${subj} MTs Kelas ${grade}${topic}.`
+          };
+          const chatInput = document.getElementById("ai-chat-input");
+          if (chatInput) {
+            chatInput.value = prompts[btn.dataset.aiQuick] || prompts.materi;
+            const form = document.getElementById("ai-chat-form");
+            if (form && effectiveKey && !state.aiBusy) {
+              form.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+            } else {
+              chatInput.focus();
+            }
+          }
+        };
       });
       container.querySelectorAll("[data-ai-copy]").forEach((b) => {
         b.onclick = () => {
@@ -1466,6 +1544,7 @@
     if (!state.user) return [];
     return state.notifications
       .filter((n) => {
+        if (Array.isArray(n.hiddenBy) && n.hiddenBy.includes(state.user.id)) return false;
         if (n.targetUserId && n.targetUserId === state.user.id) return true;
         if (state.user.role === "guru" && n.targetUserId === "ROLE_GURU") return true;
         if (state.user.role === "siswa" && n.targetClass && n.targetClass.toUpperCase() === (state.user.kelas || "").toUpperCase()) {
@@ -1524,6 +1603,12 @@
     if (notif.id) {
       state.seenNotifIds.add(notif.id);
       savePersistedSeenNotifs(state.user.id, state.seenNotifIds);
+      // Update langsung di memori agar angka badge lonceng seketika berkurang / hilang
+      const memNotif = state.notifications.find((x) => x.id === notif.id);
+      if (memNotif) {
+        if (!Array.isArray(memNotif.readBy)) memNotif.readBy = [];
+        if (!memNotif.readBy.includes(state.user.id)) memNotif.readBy.push(state.user.id);
+      }
       DB.markNotificationRead(notif.id, state.user.id);
       if (window.AndroidBridge && typeof window.AndroidBridge.markNotificationDismissed === "function") {
         window.AndroidBridge.markNotificationDismissed(notif.id);
@@ -1544,8 +1629,10 @@
       state.tab = "monitor";
       state.monitorSubTab = "quizzes";
       state.selectedMonitorQuizId = notif.refId;
-      render();
+    } else if (state.user.role === "developer" && notif.type === "pro_request") {
+      state.devTab = "ai_theme";
     }
+    render();
   }
 
   // ================= SHORTCUT RAHASIA DEVELOPER =================
@@ -4621,21 +4708,34 @@
 
   function openNotificationDrawerModal() {
     const list = getUserNotifications();
+    const unreadList = list.filter((n) => !(n.readBy || []).includes(state.user.id));
+    const readList = list.filter((n) => (n.readBy || []).includes(state.user.id));
+
     openModal(`
-      <div class="card-header">
-        <h3 class="card-title">🔔 Pusat Notifikasi Android</h3>
+      <div class="card-header" style="margin-bottom:8px;">
+        <h3 class="card-title">🔔 Pusat Notifikasi (${unreadList.length} baru)</h3>
         <button type="button" class="btn btn-xs btn-outline" id="nd-close">✕</button>
       </div>
+      ${list.length > 0 ? `
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;">
+          <button type="button" class="btn btn-xs btn-primary" id="nd-mark-all" ${unreadList.length === 0 ? "disabled" : ""}>
+            ✓ Tandai Semua Dibaca${unreadList.length ? ` (${unreadList.length})` : ""}
+          </button>
+          <button type="button" class="btn btn-xs btn-outline" id="nd-clear-read" style="color:var(--danger);border-color:#FCA5A5;" ${readList.length === 0 ? "disabled" : ""}>
+            🧹 Bersihkan Dibaca (${readList.length})
+          </button>
+        </div>
+      ` : ""}
       ${list.length === 0
         ? `<div class="empty-state"><div class="es-ico">🔕</div><div>Belum ada notifikasi.</div></div>`
         : list.map((n) => {
           const isRead = (n.readBy || []).includes(state.user.id);
           return `
-            <div class="item-card ${n.type === "warning" ? "item-warning" : ""}" style="cursor:pointer;${!isRead ? "border-left:4px solid var(--primary);" : ""}" data-click-notif="${n.id}">
+            <div class="item-card ${n.type === "warning" ? "item-warning" : ""}" style="cursor:pointer;${!isRead ? "border-left:4px solid var(--primary);" : "opacity:0.86;"}" data-click-notif="${n.id}">
               <div class="item-meta">
                 <span class="pill ${n.type === "warning" ? "pill-red" : (n.type === "quiz" ? "pill-purple" : "pill-blue")}">${esc(n.type.toUpperCase())}</span>
                 <span style="font-size:11px;color:var(--text-muted);">${formatDateTime(n.createdAt)}</span>
-                ${!isRead ? `<span class="pill pill-red">Baru</span>` : ""}
+                ${!isRead ? `<span class="pill pill-red">Baru</span>` : `<span class="pill pill-gray">Dibaca</span>`}
               </div>
               <div style="font-weight:800;font-size:13.5px;">${esc(n.title)}</div>
               <div style="font-size:12.5px;color:#334155;margin-top:2px;">${esc(n.body)}</div>
@@ -4645,6 +4745,46 @@
     `);
 
     document.getElementById("nd-close").onclick = closeModal;
+
+    const markAllBtn = document.getElementById("nd-mark-all");
+    if (markAllBtn) {
+      markAllBtn.onclick = async () => {
+        markAllBtn.disabled = true;
+        markAllBtn.textContent = "⏳ Memproses...";
+        unreadList.forEach((n) => {
+          if (!Array.isArray(n.readBy)) n.readBy = [];
+          if (!n.readBy.includes(state.user.id)) n.readBy.push(state.user.id);
+          state.seenNotifIds.add(n.id);
+        });
+        savePersistedSeenNotifs(state.user.id, state.seenNotifIds);
+        await DB.markAllNotificationsRead(unreadList, state.user.id);
+        showToast("Semua notifikasi ditandai sudah dibaca!", "success");
+        render();
+        openNotificationDrawerModal();
+      };
+    }
+
+    const clearReadBtn = document.getElementById("nd-clear-read");
+    if (clearReadBtn) {
+      clearReadBtn.onclick = async () => {
+        clearReadBtn.disabled = true;
+        clearReadBtn.textContent = "⏳ Membersihkan...";
+        const count = await DB.clearReadNotifications(readList, state.user.id);
+        // Update langsung di memori
+        const clearedIds = new Set(readList.map((x) => x.id));
+        state.notifications = state.notifications.map((n) => {
+          if (!clearedIds.has(n.id)) return n;
+          if (n.targetUserId === state.user.id) return null;
+          const hb = Array.isArray(n.hiddenBy) ? [...n.hiddenBy] : [];
+          if (!hb.includes(state.user.id)) hb.push(state.user.id);
+          return { ...n, hiddenBy: hb };
+        }).filter(Boolean);
+        showToast(`${count} notifikasi yang sudah dibaca dibersihkan! (Notif baru tetap aman)`, "success");
+        render();
+        openNotificationDrawerModal();
+      };
+    }
+
     modalSheet.querySelectorAll("[data-click-notif]").forEach((card) => {
       card.onclick = () => {
         const found = list.find((x) => x.id === card.dataset.clickNotif);
@@ -5876,6 +6016,9 @@
 
         <div class="card">
           <h4 class="card-title" style="margin-bottom:6px;">🔥 Konfigurasi Firebase (Auth + Cloud Firestore)</h4>
+          <p style="font-size:11.5px;color:var(--text-muted);margin-top:0;">
+            Catatan: Pengaturan ini hanya berlaku di perangkat ini. Untuk memindahkan seluruh HP Guru &amp; Siswa ke proyek Firebase baru, ubah 6 nilai <code>firebaseConfig</code> di file <code>firebase-config.js</code> lalu build ulang APK.
+          </p>
           <div class="form-group">
             <textarea class="form-control" id="dev-fb-json" style="font-family:Consolas,monospace;font-size:11px;min-height:115px;">${currentFbCfg ? JSON.stringify(currentFbCfg, null, 2) : ""}</textarea>
           </div>
@@ -5883,6 +6026,14 @@
             <button type="button" class="btn btn-sm btn-primary" id="dev-save-fb">💾 Simpan Cloud</button>
             <button type="button" class="btn btn-sm btn-outline" id="dev-clear-fb">Mode Lokal</button>
           </div>
+        </div>
+
+        <div class="card" style="border:2px solid #EF4444;background:#FEF2F2;">
+          <h4 class="card-title" style="color:#991B1B;margin-bottom:6px;">⚠️ Zona Bahaya: Reset Pabrik (Hapus Semua Data)</h4>
+          <p style="font-size:12px;color:#7F1D1D;margin-top:0;">
+            Menghapus <b>seluruh data operasional Firestore</b> (semua akun Guru &amp; Siswa, daftar NISP/NISN, materi, soal, nilai, log, notifikasi, riwayat bayar, &amp; stok API Key) dan mengembalikan 16 mata pelajaran standar MTs. Akun Developer tetap aktif.
+          </p>
+          <button type="button" class="btn btn-danger btn-block" id="btn-dev-factory-reset">🧨 Reset Pabrik Sekarang</button>
         </div>
       `;
 
@@ -5923,6 +6074,52 @@
         showToast("Beralih ke Mode Lokal...", "success");
         setTimeout(() => window.location.reload(), 600);
       };
+
+      const frBtn = document.getElementById("btn-dev-factory-reset");
+      if (frBtn) {
+        frBtn.onclick = () => {
+          openModal(`
+            <div class="card-header">
+              <h3 class="card-title" style="color:#DC2626;">⚠️ Konfirmasi Reset Pabrik</h3>
+              <button type="button" class="btn btn-xs btn-outline" id="fr-close">✕</button>
+            </div>
+            <div class="alert-box alert-danger" style="font-size:12.5px;">
+              <b>PERINGATAN KERAS!</b> Tindakan ini akan menghapus <b>SEMUA</b> data Guru, Siswa, Materi, Soal, Nilai, Notifikasi, Pembayaran, dan Stok API Key secara permanen dan tidak bisa dibatalkan!
+            </div>
+            <div style="font-size:11.5px;color:#475569;margin-bottom:10px;">
+              Catatan: Jika Anda ingin NISP/NISN yang lama bisa mendaftar ulang dengan nomor yang sama persis, hapus juga daftar email lama di <b>Firebase Console → Authentication → Users</b>.
+            </div>
+            <form id="fr-confirm-form">
+              <div class="form-group">
+                <label class="form-label">Ketik kata <b>RESET</b> (huruf besar semua) untuk melanjutkan:</label>
+                <input type="text" class="form-control" id="fr-code-inp" placeholder="Ketik RESET" autocomplete="off" required />
+              </div>
+              <button type="submit" class="btn btn-danger btn-block" id="fr-exec-btn">🧨 Ya, Hapus Semua Data (Reset Pabrik)</button>
+            </form>
+          `);
+          document.getElementById("fr-close").onclick = closeModal;
+          document.getElementById("fr-confirm-form").onsubmit = async (ev) => {
+            ev.preventDefault();
+            if ((document.getElementById("fr-code-inp").value || "").trim() !== "RESET") {
+              showToast("Ketik persis kata RESET (huruf besar) untuk konfirmasi!", "error");
+              return;
+            }
+            const btn = document.getElementById("fr-exec-btn");
+            btn.disabled = true;
+            btn.textContent = "⏳ Menghapus semua data...";
+            try {
+              const res = await DB.factoryResetDatabase();
+              closeModal();
+              showToast(`Reset Pabrik selesai! (${res.deletedTotal} data dihapus & 16 mapel MTs dipulihkan).`, "success");
+              renderDeveloperShell();
+            } catch (err) {
+              showToast("Gagal reset pabrik: " + (err.message || err), "error");
+              btn.disabled = false;
+              btn.textContent = "🧨 Ya, Hapus Semua Data (Reset Pabrik)";
+            }
+          };
+        };
+      }
     }
   }
 
