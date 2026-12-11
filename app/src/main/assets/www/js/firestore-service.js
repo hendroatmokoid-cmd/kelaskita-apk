@@ -1374,6 +1374,87 @@
       }
     }
 
+    async markAllNotificationsRead(notifs, userId) {
+      if (!userId || !Array.isArray(notifs)) return 0;
+      let count = 0;
+      for (const n of notifs) {
+        const readBy = Array.isArray(n.readBy) ? [...n.readBy] : [];
+        if (!readBy.includes(userId)) {
+          readBy.push(userId);
+          await this.updateDoc("notifications", n.id, { readBy });
+          count++;
+        }
+      }
+      return count;
+    }
+
+    async clearReadNotifications(notifs, userId) {
+      if (!userId || !Array.isArray(notifs)) return 0;
+      let cleared = 0;
+      for (const n of notifs) {
+        const isRead = Array.isArray(n.readBy) && n.readBy.includes(userId);
+        if (!isRead) continue; // HANYA bersihkan notifikasi yang SUDAH dibaca!
+        if (n.targetUserId && n.targetUserId === userId) {
+          // Notifikasi privat milik user ini -> hapus permanen agar hemat Spark
+          await this.deleteDoc("notifications", n.id);
+        } else {
+          // Notifikasi kelas / broadcast -> sembunyikan hanya untuk user ini
+          const hiddenBy = Array.isArray(n.hiddenBy) ? [...n.hiddenBy] : [];
+          if (!hiddenBy.includes(userId)) {
+            hiddenBy.push(userId);
+            await this.updateDoc("notifications", n.id, { hiddenBy });
+          }
+        }
+        cleared++;
+      }
+      return cleared;
+    }
+
+    async factoryResetDatabase() {
+      const colsToWipe = [
+        "users",
+        "approval_status",
+        "allowed_ids",
+        "materials",
+        "quizzes",
+        "material_logs",
+        "quiz_submissions",
+        "notifications",
+        "payments",
+        "api_key_pool"
+      ];
+
+      if (this.mode === "cloud" && this.db) {
+        let deletedTotal = 0;
+        for (const col of colsToWipe) {
+          const snap = await this.db.collection(col).get();
+          const docs = snap.docs || [];
+          // Hapus dalam batch (maks 400 per batch sesuai batas Firestore)
+          for (let i = 0; i < docs.length; i += 400) {
+            const batch = this.db.batch();
+            docs.slice(i, i + 400).forEach((d) => batch.delete(d.ref));
+            await batch.commit();
+            deletedTotal += Math.min(400, docs.length - i);
+          }
+        }
+        // Reset mata pelajaran ke 16 mapel MTs standar
+        const subSnap = await this.db.collection("subjects").get();
+        const subBatch = this.db.batch();
+        (subSnap.docs || []).forEach((d) => subBatch.delete(d.ref));
+        DEFAULT_SUBJECTS.forEach((s) => {
+          subBatch.set(this.db.collection("subjects").doc(s.id), { ...s, createdBy: "system" });
+        });
+        await subBatch.commit();
+        return { mode: "cloud", deletedTotal };
+      }
+
+      // Mode lokal emulator
+      colsToWipe.forEach((c) => this._writeLocalCollection(c, []));
+      this._writeLocalCollection("subjects", DEFAULT_SUBJECTS.map((s) => ({ ...s, createdBy: "system" })));
+      this._broadcastChange("ALL");
+      return { mode: "local", deletedTotal: colsToWipe.length };
+    }
+
     async recordMaterialOpened(material, student) {
       const logId = `mlog_${material.id}_${student.id}`;
       const existing = await this.getById("material_logs", logId);
