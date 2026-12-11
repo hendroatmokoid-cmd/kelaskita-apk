@@ -44,6 +44,8 @@
     materialLogs: [],
     quizSubmissions: [],
     notifications: [],
+    payments: [],
+    apiKeyPool: [],
     classes: [],
     // AI Studio Guru Pro
     aiTab: "chat",
@@ -259,7 +261,7 @@
   function calcProPricing(cfg) {
     const priceAi = Number(cfg && cfg.priceAi) || 100000;
     const priceNotif = Number(cfg && cfg.priceNotif) || 75000;
-    const discPct = (cfg && cfg.bundleDiscountPct !== undefined) ? Number(cfg.bundleDiscountPct) : 60;
+    const discPct = (cfg && cfg.bundleDiscountPct !== undefined) ? Number(cfg.bundleDiscountPct) : 35;
     const normalTotal = priceAi + priceNotif;
     const bundlePrice = Math.round(normalTotal * (100 - discPct) / 100);
     const savedAmount = normalTotal - bundlePrice;
@@ -508,14 +510,37 @@
 
         <div class="form-group">
           <label class="form-label">🔑 API Key Khusus Guru Ini (Opsional — Hemat Kuota!)</label>
-          <input type="text" class="form-control" id="ap-custom-key" value="${esc(guruUser.customApiKey || "")}" placeholder="Kosongkan untuk pakai API Key Global" />
-          <div style="font-size:11px;color:var(--text-muted);margin-top:3px;">Isi API Key Gemini tersendiri untuk guru ini agar kuota tidak bercampur dengan guru lain.</div>
+          <div style="display:flex;gap:6px;">
+            <input type="text" class="form-control" id="ap-custom-key" value="${esc(guruUser.customApiKey || "")}" placeholder="Kosongkan untuk pakai API Key Global" />
+            ${(() => {
+              const availCnt = (state.apiKeyPool || []).filter((k) => k.status === "available").length;
+              return `<button type="button" class="btn btn-xs btn-primary" id="ap-claim-stock" title="Ambil 1 API Key otomatis dari Gudang Stok" ${availCnt === 0 ? "disabled" : ""}>🎲 Stok (${availCnt})</button>`;
+            })()}
+          </div>
+          <div style="font-size:11px;color:var(--text-muted);margin-top:3px;">Isi API Key Gemini tersendiri atau klik <b>🎲 Stok</b> untuk mengambil 1 API Key cadangan secara otomatis.</div>
         </div>
         <button type="submit" class="btn btn-warning btn-block">💾 Simpan Pengaturan Masa Aktif PRO</button>
       </form>
     `);
 
     document.getElementById("ap-close").onclick = closeModal;
+
+    const claimStockBtn = document.getElementById("ap-claim-stock");
+    if (claimStockBtn) {
+      claimStockBtn.onclick = async () => {
+        claimStockBtn.disabled = true;
+        claimStockBtn.textContent = "⏳";
+        const claimed = await DB.claimApiKeyFromPool(guruUser.id, guruUser.namaLengkap);
+        if (claimed && claimed.apiKey) {
+          document.getElementById("ap-custom-key").value = claimed.apiKey;
+          showToast("1 API Key berhasil diambil dari Gudang Stok! Klik Simpan untuk menerapkan.", "success");
+          claimStockBtn.textContent = "✅ Diambil";
+        } else {
+          showToast("Stok API Key sedang kosong. Tambahkan dulu di Gudang Stok API Key.", "error");
+          claimStockBtn.textContent = "🎲 Stok (0)";
+        }
+      };
+    }
 
     const aiEnEl = document.getElementById("ap-ai-en");
     const aiDaysEl = document.getElementById("ap-ai-days");
@@ -583,6 +608,197 @@
     };
   }
 
+  function openManualPaymentModal(plan) {
+    const cfg = state.aiProConfig || {};
+    const pr = calcProPricing(cfg);
+    const planMeta = {
+      bundle: { name: `Paket Bundel (AI + Notif · Diskon ${pr.discPct}%)`, amount: pr.bundlePrice },
+      ai: { name: "Paket PRO AI (Chat & TTS)", amount: pr.priceAi },
+      notif: { name: "Paket PRO Notifikasi Siswa", amount: pr.priceNotif }
+    }[plan] || { name: "Paket Bundel PRO", amount: pr.bundlePrice };
+
+    const uniqueCode = Math.floor(101 + Math.random() * 388);
+    const totalPay = (Number(planMeta.amount) || 0) + uniqueCode;
+    let proofDataUrl = "";
+
+    const hasBank = !!(cfg.bankAccountNumber && cfg.bankAccountNumber.trim());
+    const hasGopay = !!(cfg.gopayNumber && cfg.gopayNumber.trim());
+    const hasOvo = !!(cfg.ovoNumber && cfg.ovoNumber.trim());
+    const hasQris = !!(cfg.qrisImageUrl && cfg.qrisImageUrl.trim());
+    const holderName = cfg.bankAccountHolder || "Hendro Atmoko";
+    const ewHolder = cfg.ewalletHolder || holderName;
+
+    openModal(`
+      <div class="card-header">
+        <h3 class="card-title">💳 Pembayaran BCA / GoPay / OVO</h3>
+        <button type="button" class="btn btn-xs btn-outline" id="mp-close">✕</button>
+      </div>
+
+      <div style="background:linear-gradient(135deg,#EFF6FF,#DBEAFE);border:1.5px solid #93C5FD;border-radius:13px;padding:11px 12px;margin-bottom:10px;text-align:center;">
+        <div style="font-size:11.5px;color:#1E3A8A;font-weight:700;">${esc(planMeta.name)}</div>
+        <div style="font-size:23px;font-weight:900;color:#1D4ED8;margin:3px 0;">${formatRupiah(totalPay)}</div>
+        <div style="font-size:11px;color:#334155;">
+          Harga ${formatRupiah(planMeta.amount)} + Kode Unik <b>${uniqueCode}</b> (transfer sesuai nominal ini agar cepat diverifikasi!)
+        </div>
+        <button type="button" class="btn btn-xs btn-primary" id="mp-copy-total" style="margin-top:6px;">📋 Salin Nominal Persis (${totalPay})</button>
+      </div>
+
+      ${hasBank ? `
+        <div style="background:#EFF6FF;border:1.5px solid #BFDBFE;border-radius:11px;padding:10px 12px;margin-bottom:8px;">
+          <div style="font-weight:800;font-size:12px;color:#1E3A8A;margin-bottom:3px;">🏦 Transfer Bank ${esc(cfg.bankName || "BCA")}</div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <div>
+              <div style="font-size:16px;font-weight:900;letter-spacing:0.8px;color:#0F172A;">${esc(cfg.bankAccountNumber)}</div>
+              <div style="font-size:11.5px;color:var(--text-muted);">a.n. <b>${esc(holderName)}</b></div>
+            </div>
+            <button type="button" class="btn btn-xs btn-primary" data-copy-txt="${esc(cfg.bankAccountNumber)}">📋 Salin</button>
+          </div>
+        </div>
+      ` : ""}
+
+      ${hasGopay ? `
+        <div style="background:#ECFDF5;border:1.5px solid #A7F3D0;border-radius:11px;padding:10px 12px;margin-bottom:8px;">
+          <div style="font-weight:800;font-size:12px;color:#065F46;margin-bottom:3px;">💚 Transfer GoPay</div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <div>
+              <div style="font-size:16px;font-weight:900;letter-spacing:0.8px;color:#065F46;">${esc(cfg.gopayNumber)}</div>
+              <div style="font-size:11.5px;color:var(--text-muted);">a.n. <b>${esc(ewHolder)}</b></div>
+            </div>
+            <button type="button" class="btn btn-xs btn-success" data-copy-txt="${esc(cfg.gopayNumber)}">📋 Salin</button>
+          </div>
+        </div>
+      ` : ""}
+
+      ${hasOvo ? `
+        <div style="background:#F5F3FF;border:1.5px solid #DDD6FE;border-radius:11px;padding:10px 12px;margin-bottom:8px;">
+          <div style="font-weight:800;font-size:12px;color:#5B21B6;margin-bottom:3px;">💜 Transfer OVO</div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <div>
+              <div style="font-size:16px;font-weight:900;letter-spacing:0.8px;color:#5B21B6;">${esc(cfg.ovoNumber)}</div>
+              <div style="font-size:11.5px;color:var(--text-muted);">a.n. <b>${esc(ewHolder)}</b></div>
+            </div>
+            <button type="button" class="btn btn-xs btn-purple" data-copy-txt="${esc(cfg.ovoNumber)}">📋 Salin</button>
+          </div>
+        </div>
+      ` : ""}
+
+      ${hasQris ? `
+        <div style="text-align:center;background:#fff;border:1.5px solid #CBD5E1;border-radius:12px;padding:10px;margin-bottom:8px;">
+          <div style="font-weight:800;font-size:12px;color:#0F172A;margin-bottom:6px;">📱 Scan QRIS</div>
+          <img src="${esc(cfg.qrisImageUrl)}" alt="QRIS" style="max-width:210px;width:100%;border-radius:10px;border:1px solid #E2E8F0;" />
+          <div style="margin-top:6px;">
+            <a href="${esc(cfg.qrisImageUrl)}" download="QRIS-KelasKita.jpg" class="btn btn-xs btn-soft" style="text-decoration:none;">⬇️ Simpan Gambar QRIS</a>
+          </div>
+        </div>
+      ` : ""}
+
+      ${(!hasBank && !hasGopay && !hasOvo && !hasQris) ? `
+        <div class="alert-box alert-info" style="font-size:12px;">
+          ${esc(cfg.paymentInfo || "Hubungi Developer untuk mendapatkan nomor rekening BCA / GoPay / OVO.")}
+        </div>
+      ` : ""}
+
+      <form id="mp-submit-form" style="border-top:1px dashed #CBD5E1;padding-top:10px;margin-top:6px;">
+        <div class="form-group">
+          <label class="form-label">Metode Pembayaran yang Anda Gunakan *</label>
+          <select class="form-control" id="mp-method">
+            <option value="Bank BCA">🏦 Transfer Bank BCA</option>
+            <option value="GoPay">💚 GoPay</option>
+            <option value="OVO">💜 OVO</option>
+            ${hasQris ? `<option value="QRIS">📱 QRIS</option>` : ""}
+          </select>
+        </div>
+        <div class="form-group">
+          <label class="form-label">📸 Upload Screenshot Bukti Transfer *</label>
+          <input type="file" accept="image/*" class="form-control" id="mp-proof-file" required />
+          <div id="mp-proof-preview" style="margin-top:8px;text-align:center;"></div>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Nama Pengirim / Catatan (Opsional)</label>
+          <input type="text" class="form-control" id="mp-note" placeholder="Contoh: Transfer dari BCA a.n. Budi" />
+        </div>
+        <button type="submit" class="btn btn-success btn-block" id="mp-send-btn">📤 Kirim Bukti Pembayaran</button>
+        ${cfg.waNumber ? `
+          <button type="button" class="btn btn-xs btn-outline btn-block" id="mp-open-wa" style="margin-top:6px;">💬 Konfirmasi Cepat via WhatsApp</button>
+        ` : ""}
+      </form>
+    `);
+
+    document.getElementById("mp-close").onclick = closeModal;
+    document.getElementById("mp-copy-total").onclick = async () => {
+      try { await navigator.clipboard.writeText(String(totalPay)); } catch (e) {}
+      showToast(`Nominal ${totalPay} disalin!`, "success");
+    };
+    modalSheet.querySelectorAll("[data-copy-txt]").forEach((btn) => {
+      btn.onclick = async () => {
+        try { await navigator.clipboard.writeText(btn.dataset.copyTxt || ""); } catch (e) {}
+        showToast(`Nomor ${btn.dataset.copyTxt} disalin!`, "success");
+      };
+    });
+    const waBtn = document.getElementById("mp-open-wa");
+    if (waBtn && cfg.waNumber) {
+      waBtn.onclick = () => {
+        const cleanWa = String(cfg.waNumber).replace(/[^0-9]/g, "").replace(/^0/, "62");
+        const txt = encodeURIComponent(`Halo Developer KelasKita, saya Guru ${state.user.namaLengkap} (NISP ${state.user.nisp}) telah transfer untuk ${planMeta.name} sebesar Rp ${totalPay.toLocaleString("id-ID")}. Mohon aktivasi PRO.`);
+        const waUrl = `https://wa.me/${cleanWa}?text=${txt}`;
+        if (window.AndroidBridge && typeof window.AndroidBridge.openExternalUrl === "function") {
+          window.AndroidBridge.openExternalUrl(waUrl);
+        } else {
+          window.open(waUrl, "_blank");
+        }
+      };
+    }
+
+    document.getElementById("mp-proof-file").onchange = async (ev) => {
+      const file = ev.target.files && ev.target.files[0];
+      if (!file || !window.KelasKitaUtil) return;
+      try {
+        proofDataUrl = await window.KelasKitaUtil.compressPaymentImage(file, 560, 0.76);
+        document.getElementById("mp-proof-preview").innerHTML = `
+          <img src="${proofDataUrl}" alt="Bukti Transfer" style="max-width:200px;max-height:220px;border-radius:10px;border:1.5px solid #10B981;" />
+          <div style="font-size:11px;color:#059669;font-weight:700;margin-top:3px;">✅ Bukti transfer siap dikirim</div>
+        `;
+      } catch (err) {
+        showToast(err.message || "Gagal memproses gambar bukti.", "error");
+      }
+    };
+
+    document.getElementById("mp-submit-form").onsubmit = async (ev) => {
+      ev.preventDefault();
+      if (!proofDataUrl) {
+        showToast("Silakan pilih foto/screenshot bukti transfer terlebih dahulu.", "error");
+        return;
+      }
+      const btn = document.getElementById("mp-send-btn");
+      btn.disabled = true;
+      btn.textContent = "⏳ Mengirim bukti pembayaran...";
+      try {
+        await DB.submitManualPayment({
+          guruUser: state.user,
+          plan,
+          itemName: planMeta.name,
+          baseAmount: planMeta.amount,
+          uniqueCode,
+          totalPay,
+          method: document.getElementById("mp-method").value,
+          proofImage: proofDataUrl,
+          senderNote: document.getElementById("mp-note").value,
+          aiDays: Number(cfg.defaultAiDays || cfg.tripayDefaultAiDays) || 30,
+          notifDays: Number(cfg.defaultNotifDays || cfg.tripayDefaultNotifDays) || 30
+        });
+        state.user.proRequested = true;
+        state.user.proRequestedPlan = plan;
+        closeModal();
+        showToast("Bukti pembayaran terkirim! Anda akan menerima notif begitu PRO diaktifkan Developer.", "success");
+        render();
+      } catch (err) {
+        showToast(err.message || "Gagal mengirim bukti pembayaran.", "error");
+        btn.disabled = false;
+        btn.textContent = "📤 Kirim Bukti Pembayaran";
+      }
+    };
+  }
+
   function renderGuruAiProPage(container) {
     const cfg = state.aiProConfig || {};
     const pr = calcProPricing(cfg);
@@ -594,17 +810,28 @@
     // Jika Guru belum memiliki PRO AI -> Tampilkan halaman luas Penawaran 3 Paket PRO
     if (!hasAI) {
       const alreadyReq = !!(state.user && state.user.proRequested);
+      const myWaitingPay = (state.payments || [])
+        .filter((p) => p.guruId === state.user.id && String(p.status || "").toUpperCase() === "WAITING_CONFIRMATION")
+        .sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0))[0];
+
       container.innerHTML = `
         <div class="card">
           <div class="card-header">
             <div>
               <h3 class="card-title">👑 Upgrade ke KelasKita Guru PRO</h3>
-              <div style="font-size:12px;color:var(--text-muted);">Pilih paket sesuai kebutuhan mengajar Anda.</div>
+              <div style="font-size:12px;color:var(--text-muted);">Pilih paket lalu bayar mudah langsung via <b>BCA, GoPay, atau OVO</b>.</div>
             </div>
             <button type="button" class="btn btn-xs btn-outline" id="ai-page-back">← Beranda</button>
           </div>
 
-          ${alreadyReq ? `
+          ${myWaitingPay ? `
+            <div class="alert-box alert-info" style="font-size:12px;">
+              ⏳ <b>Bukti Pembayaran Anda Sedang Diverifikasi Developer</b><br/>
+              ${esc(myWaitingPay.itemName)} · <b>${formatRupiah(myWaitingPay.totalPay || myWaitingPay.amount)}</b> (${esc(myWaitingPay.method)}). Mohon tunggu, Anda akan menerima notifikasi begitu PRO aktif!
+            </div>
+          ` : ""}
+
+          ${alreadyReq && !myWaitingPay ? `
             <div class="alert-box alert-info" style="font-size:12.5px;">
               ⏳ Permintaan Upgrade PRO Anda sudah dikirim ke Developer. Mohon tunggu aktivasi!
             </div>
@@ -616,57 +843,51 @@
             </div>
           ` : ""}
 
-          <!-- PAKET BUNDEL DISKON 60% -->
+          <!-- PAKET BUNDEL DISKON -->
           <div class="pro-plan-card plan-bundle">
             <div class="plan-discount-tag">🔥 DISKON ${pr.discPct}%</div>
             <div style="font-weight:900;font-size:15.5px;color:#92400E;">👑 PAKET BUNDEL LENGKAP (AI + Notifikasi)</div>
             <div style="font-size:12px;color:#78350F;margin:4px 0 8px;">
-              • <b>AI Chat Guru:</b> Buat materi, RPP &amp; 10 soal otomatis tanpa markdown!<br/>
+              • <b>AI Chat Guru MTs:</b> Buat materi, RPP &amp; 10 soal otomatis tanpa markdown!<br/>
               • <b>AI TTS Studio:</b> Ubah naskah materi menjadi audio narasi .WAV!<br/>
-              • <b>Notifikasi Push Inovatif:</b> Kirim materi &amp; soal otomatis berdering di HP siswa!
+              • <b>Notifikasi Push &amp; Centang Biru:</b> Kirim materi &amp; soal otomatis berdering di HP siswa!
             </div>
             <div style="margin-bottom:10px;">
               <span class="price-strike">${formatRupiah(pr.normalTotal)}</span>
               <span class="price-main" style="color:#B45309;">${formatRupiah(pr.bundlePrice)}</span>
               <span class="pill pill-red" style="margin-left:6px;">Hemat ${formatRupiah(pr.savedAmount)}</span>
             </div>
-            <button type="button" class="btn btn-warning btn-block" data-req-plan="bundle">🚀 Ajukan Paket Bundel (Diskon ${pr.discPct}%)</button>
+            <button type="button" class="btn btn-warning btn-block" data-manual-plan="bundle">💳 Bayar via BCA / GoPay / OVO</button>
           </div>
 
           <!-- PAKET AI SAJA -->
           <div class="pro-plan-card">
             <div style="font-weight:800;font-size:14.5px;">✨ Paket PRO AI (Chat &amp; TTS)</div>
-            <div style="font-size:12px;color:var(--text-muted);margin:3px 0 8px;">Akses penuh halaman khusus AI Chat Guru &amp; Studio Suara AI TTS.</div>
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
+            <div style="font-size:12px;color:var(--text-muted);margin:3px 0 8px;">Akses penuh halaman khusus AI Chat Guru MTs &amp; Studio Suara AI TTS + Badge PRO.</div>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
               <span class="price-main">${formatRupiah(pr.priceAi)}</span>
-              <button type="button" class="btn btn-sm btn-primary" data-req-plan="ai">Ajukan Paket AI</button>
+              <button type="button" class="btn btn-sm btn-primary" data-manual-plan="ai">💳 Bayar BCA / GoPay / OVO</button>
             </div>
           </div>
 
           <!-- PAKET NOTIFIKASI SAJA -->
           <div class="pro-plan-card">
             <div style="font-weight:800;font-size:14.5px;">🔔 Paket PRO Notifikasi Push Siswa</div>
-            <div style="font-size:12px;color:var(--text-muted);margin:3px 0 8px;">Setiap materi &amp; soal yang dikirim otomatis mengirim notifikasi push inovatif ke HP siswa.</div>
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
+            <div style="font-size:12px;color:var(--text-muted);margin:3px 0 8px;">Setiap materi &amp; soal otomatis mengirim notifikasi push ke HP siswa + Ikon Centang Biru.</div>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
               <span class="price-main">${formatRupiah(pr.priceNotif)}</span>
-              <button type="button" class="btn btn-sm btn-purple" data-req-plan="notif">Ajukan Paket Notif</button>
+              <button type="button" class="btn btn-sm btn-purple" data-manual-plan="notif">💳 Bayar BCA / GoPay / OVO</button>
             </div>
           </div>
 
           <div style="font-size:12px;color:#334155;background:#F8FAFC;padding:10px;border-radius:10px;margin-top:8px;">
-            <b>Informasi Pembayaran &amp; Aktivasi:</b><br/>${esc(cfg.paymentInfo || "Hubungi Developer untuk aktivasi.")}
+            <b>Informasi Pembayaran &amp; Aktivasi:</b><br/>${esc(cfg.paymentInfo || "Transfer ke BCA / GoPay / OVO lalu unggah bukti bayar di atas.")}
           </div>
         </div>
       `;
       document.getElementById("ai-page-back").onclick = () => { state.tab = "home"; renderGuruShell(); };
-      container.querySelectorAll("[data-req-plan]").forEach((btn) => {
-        btn.onclick = async () => {
-          await DB.requestGuruProUpgrade(state.user, btn.dataset.reqPlan);
-          state.user.proRequested = true;
-          state.user.proRequestedPlan = btn.dataset.reqPlan;
-          showToast("Permintaan Upgrade PRO berhasil dikirim ke Developer!", "success");
-          renderGuruAiProPage(container);
-        };
+      container.querySelectorAll("[data-manual-plan]").forEach((btn) => {
+        btn.onclick = () => openManualPaymentModal(btn.dataset.manualPlan);
       });
       return;
     }
@@ -1428,7 +1649,8 @@
         DB.subscribeWhere("notifications", "targetUserId", state.user.id, (docs) => { guruOwnNotifs = docs; mergeGuruNotifs(); onUpdate(); }),
         DB.subscribeWhere("notifications", "targetUserId", "ROLE_GURU", (docs) => { guruRoleNotifs = docs; mergeGuruNotifs(); onUpdate(); }),
         DB.subscribe("settings", (docs) => { state.schoolHeader = docs.find((d) => d.id === "school_header") || null; onUpdate(); }),
-        DB.subscribe("app_config", (docs) => { syncAppConfigDocs(docs); onUpdate(); })
+        DB.subscribe("app_config", (docs) => { syncAppConfigDocs(docs); onUpdate(); }),
+        DB.subscribeWhere("payments", "guruId", state.user.id, (docs) => { state.payments = docs; onUpdate(); })
       ];
     } else {
       // Developer: akses penuh seluruh koleksi
@@ -1442,7 +1664,9 @@
         DB.subscribe("quizzes", (docs) => { state.quizzes = docs; onUpdate(); }),
         DB.subscribe("material_logs", (docs) => { state.materialLogs = docs; onUpdate(); }),
         DB.subscribe("quiz_submissions", (docs) => { state.quizSubmissions = docs; onUpdate(); }),
-        DB.subscribe("notifications", (docs) => { state.notifications = docs; onUpdate(); })
+        DB.subscribe("notifications", (docs) => { state.notifications = docs; onUpdate(); }),
+        DB.subscribe("payments", (docs) => { state.payments = docs; onUpdate(); }),
+        DB.subscribe("api_key_pool", (docs) => { state.apiKeyPool = docs; onUpdate(); })
       ];
     }
     initialDone = true;
@@ -5056,7 +5280,7 @@
 
       container.innerHTML = `
         <div class="card">
-          <h4 class="card-title" style="margin-bottom:6px;">✨ Pengaturan PRO Guru (AI Chat/TTS, Notif &amp; Bundel Diskon 60%)</h4>
+          <h4 class="card-title" style="margin-bottom:6px;">✨ Pengaturan PRO Guru (AI Chat/TTS, Notif &amp; Bundel Diskon 35%)</h4>
           <p style="font-size:12px;color:var(--text-muted);margin-top:0;">
             API Key Global tetap tersedia sebagai cadangan utama. Tiap guru juga bisa diberi <b>API Key sendiri</b> di kartu pelanggan PRO di bawah agar kuota gratis tidak cepat habis.
           </p>
@@ -5088,12 +5312,199 @@
               </div>
             </div>
             <div class="form-group">
-              <label class="form-label">Info Pembayaran / Kontak Aktivasi</label>
-              <textarea class="form-control" id="dai-pay" placeholder="Nomor WhatsApp / Rekening untuk upgrade Pro">${esc(aiCfg.paymentInfo || "")}</textarea>
+              <label class="form-label">Info Pembayaran / Catatan Tambahan</label>
+              <textarea class="form-control" id="dai-pay" placeholder="Catatan tambahan untuk guru">${esc(aiCfg.paymentInfo || "")}</textarea>
             </div>
-            <button type="submit" class="btn btn-warning btn-block">💾 Simpan Pengaturan PRO &amp; Harga</button>
+
+            <!-- PEMBAYARAN LANGSUNG: BCA + GOPAY + OVO (+ QRIS OPSIONAL, 0% ADMIN) -->
+            <div style="border:1.5px solid #10B981;background:#ECFDF5;border-radius:12px;padding:10px 12px;margin-bottom:12px;">
+              <div style="font-weight:900;font-size:13px;color:#065F46;margin-bottom:6px;">🏦 Rekening Pembayaran Developer (BCA, GoPay, OVO · 0% Admin)</div>
+
+              <div class="form-row">
+                <div class="form-group" style="margin-bottom:8px;">
+                  <label class="form-label" style="font-size:11.5px;">🏦 Nama Bank</label>
+                  <input type="text" class="form-control" id="dai-bank-name" value="${esc(aiCfg.bankName || "BCA")}" placeholder="BCA" />
+                </div>
+                <div class="form-group" style="margin-bottom:8px;">
+                  <label class="form-label" style="font-size:11.5px;">Nomor Rekening BCA</label>
+                  <input type="text" class="form-control" id="dai-bank-num" value="${esc(aiCfg.bankAccountNumber || "")}" placeholder="Contoh: 0123456789" />
+                </div>
+              </div>
+              <div class="form-row">
+                <div class="form-group" style="margin-bottom:8px;">
+                  <label class="form-label" style="font-size:11.5px;">Atas Nama Rekening / E-Wallet</label>
+                  <input type="text" class="form-control" id="dai-bank-holder" value="${esc(aiCfg.bankAccountHolder || "Hendro Atmoko")}" placeholder="Hendro Atmoko" />
+                </div>
+                <div class="form-group" style="margin-bottom:8px;">
+                  <label class="form-label" style="font-size:11.5px;">💬 No. WhatsApp Konfirmasi (Opsional)</label>
+                  <input type="text" class="form-control" id="dai-wa-num" value="${esc(aiCfg.waNumber || "")}" placeholder="0812xxxxxxxx" />
+                </div>
+              </div>
+              <div class="form-row">
+                <div class="form-group" style="margin-bottom:8px;">
+                  <label class="form-label" style="font-size:11.5px;">💚 Nomor HP GoPay</label>
+                  <input type="text" class="form-control" id="dai-gopay-num" value="${esc(aiCfg.gopayNumber || "")}" placeholder="08xxxxxxxxxx" />
+                </div>
+                <div class="form-group" style="margin-bottom:8px;">
+                  <label class="form-label" style="font-size:11.5px;">💜 Nomor HP OVO</label>
+                  <input type="text" class="form-control" id="dai-ovo-num" value="${esc(aiCfg.ovoNumber || "")}" placeholder="08xxxxxxxxxx" />
+                </div>
+              </div>
+
+              <div class="form-group" style="margin-bottom:8px;">
+                <label class="form-label" style="font-size:11.5px;">📱 Gambar QRIS (Opsional — jika nanti punya QRIS GoPay Merchant)</label>
+                <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+                  <input type="file" accept="image/*" class="form-control" id="dai-qris-file" style="flex:1;font-size:11.5px;" />
+                  ${aiCfg.qrisImageUrl ? `<button type="button" class="btn btn-xs btn-danger" id="btn-clear-qris">🗑️ Hapus</button>` : ""}
+                </div>
+                <div id="dai-qris-preview" style="margin-top:6px;text-align:center;">
+                  ${aiCfg.qrisImageUrl ? `<img src="${esc(aiCfg.qrisImageUrl)}" alt="QRIS" style="max-width:160px;border-radius:10px;border:1.5px solid #10B981;" />` : ""}
+                </div>
+              </div>
+
+              <div class="form-row">
+                <div class="form-group" style="margin-bottom:4px;">
+                  <label class="form-label" style="font-size:11.5px;">Masa Aktif Default PRO AI (Hari)</label>
+                  <input type="number" class="form-control" id="dai-def-ai-days" value="${Number(aiCfg.defaultAiDays || aiCfg.tripayDefaultAiDays) || 30}" min="1" max="9999" />
+                </div>
+                <div class="form-group" style="margin-bottom:4px;">
+                  <label class="form-label" style="font-size:11.5px;">Masa Aktif Default PRO Notif (Hari)</label>
+                  <input type="number" class="form-control" id="dai-def-notif-days" value="${Number(aiCfg.defaultNotifDays || aiCfg.tripayDefaultNotifDays) || 30}" min="1" max="9999" />
+                </div>
+              </div>
+              <div style="font-size:11px;color:#047857;">💡 Isi <b>9999</b> jika ingin aktif <b>Selamanya</b> saat Anda klik "✅ Terima &amp; Aktifkan".</div>
+            </div>
+
+            <button type="submit" class="btn btn-warning btn-block">💾 Simpan Pengaturan PRO, BCA, GoPay &amp; OVO</button>
           </form>
         </div>
+
+        ${(() => {
+          const pool = [...(state.apiKeyPool || [])].sort((a, b) => (a.status === "available" ? -1 : 1) || new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
+          const availList = pool.filter((k) => k.status === "available");
+          const usedList = pool.filter((k) => k.status !== "available");
+          const maskKey = (k) => {
+            const s = String(k || "");
+            if (s.length <= 12) return s;
+            return s.slice(0, 8) + "••••••••" + s.slice(-4);
+          };
+          return `
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h4 class="card-title">🔑 Gudang Stok API Key Gemini AI</h4>
+                  <div style="font-size:11.5px;color:var(--text-muted);">
+                    Otomatis dibagikan 1 per 1 ke setiap guru yang membeli PRO AI via Tripay agar kuota gratis tidak saling berebut!
+                  </div>
+                </div>
+                <span class="pill ${availList.length > 0 ? "pill-green" : "pill-red"}">Tersedia: ${availList.length} / ${pool.length}</span>
+              </div>
+
+              <form id="dev-add-keystock-form" style="margin-bottom:10px;">
+                <div class="form-group" style="margin-bottom:6px;">
+                  <label class="form-label" style="font-size:12px;">Tambah Stok API Key (Bisa banyak sekaligus — 1 baris = 1 API Key)</label>
+                  <textarea class="form-control" id="dks-keys" rows="3" placeholder="AIzaSy... (Baris 1)&#10;AIzaSy... (Baris 2)&#10;AIzaSy... (Baris 3)"></textarea>
+                </div>
+                <div style="display:flex;gap:6px;">
+                  <input type="text" class="form-control" id="dks-label" placeholder="Catatan batch (opsional, misal: Akun Gmail 1-5)" style="flex:1;font-size:12px;" />
+                  <button type="submit" class="btn btn-sm btn-primary">+ Simpan Stok</button>
+                </div>
+              </form>
+
+              <div style="font-size:11.5px;color:#334155;margin-bottom:8px;display:flex;gap:8px;flex-wrap:wrap;">
+                <span class="pill pill-green">✅ Tersedia: ${availList.length}</span>
+                <span class="pill pill-blue">👨‍🏫 Terpakai: ${usedList.length}</span>
+              </div>
+
+              ${pool.length === 0 ? `<div class="empty-state" style="padding:12px;">Belum ada stok API Key. Tempel daftar API Key Gemini di atas untuk mengisi gudang stok.</div>` :
+                pool.slice(0, 30).map((k) => {
+                  const isAvail = k.status === "available";
+                  return `
+                    <div class="track-row" style="align-items:center;">
+                      <div style="flex:1;min-width:0;">
+                        <div class="track-name" style="font-family:monospace;font-size:12px;">
+                          ${esc(maskKey(k.apiKey))}
+                          <span class="pill ${isAvail ? "pill-green" : "pill-blue"}" style="font-family:inherit;">${isAvail ? "Tersedia" : "Terpakai"}</span>
+                        </div>
+                        <div class="track-sub">
+                          ${isAvail
+                            ? `${k.label ? esc(k.label) + " · " : ""}Siap dibagikan otomatis`
+                            : `Dipakai oleh: <b>${esc(k.assignedToGuruName || k.assignedToGuruId)}</b> (${formatShortDate(k.assignedAt)})`}
+                        </div>
+                      </div>
+                      <div style="display:flex;gap:4px;flex-shrink:0;">
+                        ${!isAvail ? `<button type="button" class="btn btn-xs btn-soft" data-release-key="${k.id}" title="Kembalikan ke stok tersedia">↩️</button>` : ""}
+                        <button type="button" class="btn btn-xs btn-danger" data-del-key="${k.id}" title="Hapus API Key">🗑️</button>
+                      </div>
+                    </div>
+                  `;
+                }).join("")}
+            </div>
+          `;
+        })()}
+
+        ${(() => {
+          const allPays = [...(state.payments || [])].sort((a, b) => {
+            const aWait = String(a.status || "").toUpperCase() === "WAITING_CONFIRMATION" ? 1 : 0;
+            const bWait = String(b.status || "").toUpperCase() === "WAITING_CONFIRMATION" ? 1 : 0;
+            return (bWait - aWait) || (new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
+          });
+          const waitingPays = allPays.filter((p) => String(p.status || "").toUpperCase() === "WAITING_CONFIRMATION");
+          const paidPays = allPays.filter((p) => String(p.status || "").toUpperCase() === "PAID");
+          const totalIncome = paidPays.reduce((sum, p) => sum + (Number(p.paidAmount || p.totalPay || p.amount) || 0), 0);
+          return `
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h4 class="card-title">💰 Verifikasi &amp; Riwayat Pembayaran (${allPays.length})</h4>
+                  <div style="font-size:11.5px;color:var(--emerald);font-weight:800;">
+                    Total Masuk Lunas: ${formatRupiah(totalIncome)} (${paidPays.length} transaksi)
+                    ${waitingPays.length ? ` · <span style="color:#D97706;">${waitingPays.length} Menunggu Verifikasi</span>` : ""}
+                  </div>
+                </div>
+              </div>
+              ${allPays.length === 0 ? `<div class="empty-state" style="padding:14px;">Belum ada transaksi pembayaran masuk.</div>` :
+                allPays.slice(0, 25).map((p) => {
+                  const st = String(p.status || "UNPAID").toUpperCase();
+                  const isWait = st === "WAITING_CONFIRMATION";
+                  const stBadge = st === "PAID"
+                    ? `<span class="pill pill-green">✅ LUNAS</span>`
+                    : (isWait
+                      ? `<span class="pill pill-amber">🟡 MENUNGGU VERIFIKASI</span>`
+                      : (st === "UNPAID" ? `<span class="pill pill-amber">⏳ BELUM BAYAR</span>` : `<span class="pill pill-red">✕ ${esc(st)}</span>`));
+                  return `
+                    <div class="item-card" style="padding:10px;margin-bottom:8px;${isWait ? "border:1.5px solid #F59E0B;background:#FFFBEB;" : ""}">
+                      <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px;">
+                        <div style="flex:1;min-width:0;">
+                          <div style="font-weight:800;font-size:13px;">${esc(p.guruName || p.guruId)} ${stBadge}</div>
+                          <div style="font-size:11.5px;color:#334155;margin-top:2px;">
+                            ${esc(p.itemName || p.plan)} · <b>${esc(p.paymentName || p.method)}</b><br/>
+                            ${p.senderNote ? `Catatan: <i>${esc(p.senderNote)}</i><br/>` : ""}
+                            Ref: ${esc(p.tripayReference || p.merchantRef || p.id)} · ${formatDateTime(p.paidAt || p.createdAt)}
+                          </div>
+                        </div>
+                        <div style="font-weight:900;font-size:14px;color:${st === "PAID" ? "#059669" : "#1D4ED8"};flex-shrink:0;">
+                          ${formatRupiah(p.paidAmount || p.totalPay || p.amount)}
+                        </div>
+                      </div>
+                      ${p.proofImage ? `
+                        <div style="margin-top:8px;display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                          <img src="${esc(p.proofImage)}" alt="Bukti Bayar" data-zoom-proof="${esc(p.id)}" style="width:68px;height:68px;object-fit:cover;border-radius:8px;border:1.5px solid #CBD5E1;cursor:pointer;" />
+                          <button type="button" class="btn btn-xs btn-soft" data-zoom-proof="${esc(p.id)}">🔍 Lihat Bukti Penuh</button>
+                        </div>
+                      ` : ""}
+                      ${isWait ? `
+                        <div class="btn-row" style="margin-top:8px;">
+                          <button type="button" class="btn btn-xs btn-success" data-approve-pay="${esc(p.id)}">✅ Terima &amp; Aktifkan PRO</button>
+                          <button type="button" class="btn btn-xs btn-danger" data-reject-pay="${esc(p.id)}">✕ Tolak</button>
+                        </div>
+                      ` : ""}
+                    </div>
+                  `;
+                }).join("")}
+            </div>
+          `;
+        })()}
 
         <div class="card">
           <div class="card-header">
@@ -5218,6 +5629,113 @@
         };
       });
 
+      const addStockForm = document.getElementById("dev-add-keystock-form");
+      if (addStockForm) {
+        addStockForm.onsubmit = async (ev) => {
+          ev.preventDefault();
+          const raw = document.getElementById("dks-keys").value;
+          const lbl = document.getElementById("dks-label").value;
+          try {
+            const res = await DB.addApiKeyStockBulk(raw, lbl);
+            document.getElementById("dks-keys").value = "";
+            document.getElementById("dks-label").value = "";
+            showToast(`Berhasil menambah ${res.added} stok API Key!${res.skipped ? ` (${res.skipped} duplikat dilewati)` : ""}`, "success");
+          } catch (err) {
+            showToast(err.message || "Gagal menambah stok API Key.", "error");
+          }
+        };
+      }
+      container.querySelectorAll("[data-release-key]").forEach((b) => {
+        b.onclick = async () => {
+          await DB.releaseApiKeyToPool(b.dataset.releaseKey);
+          showToast("API Key dikembalikan ke stok tersedia.", "success");
+        };
+      });
+      container.querySelectorAll("[data-del-key]").forEach((b) => {
+        b.onclick = () => {
+          showConfirmModal("Hapus API Key ini dari Gudang Stok?", async () => {
+            await DB.deleteApiKeyFromPool(b.dataset.delKey);
+            showToast("API Key dihapus dari stok.");
+          }, "Hapus Stok API Key");
+        };
+      });
+
+      let draftQrisUrl = aiCfg.qrisImageUrl || "";
+      const qrisFileInp = document.getElementById("dai-qris-file");
+      if (qrisFileInp) {
+        qrisFileInp.onchange = async (ev) => {
+          const file = ev.target.files && ev.target.files[0];
+          if (!file || !window.KelasKitaUtil) return;
+          try {
+            draftQrisUrl = await window.KelasKitaUtil.compressPaymentImage(file, 560, 0.8);
+            const prev = document.getElementById("dai-qris-preview");
+            if (prev) prev.innerHTML = `<img src="${draftQrisUrl}" alt="QRIS" style="max-width:160px;border-radius:10px;border:1.5px solid #10B981;" /><div style="font-size:11px;color:#059669;font-weight:700;">✅ QRIS siap disimpan</div>`;
+          } catch (err) {
+            showToast(err.message || "Gagal memproses gambar QRIS.", "error");
+          }
+        };
+      }
+      const clrQrisBtn = document.getElementById("btn-clear-qris");
+      if (clrQrisBtn) {
+        clrQrisBtn.onclick = () => {
+          draftQrisUrl = "";
+          const prev = document.getElementById("dai-qris-preview");
+          if (prev) prev.innerHTML = `<div style="font-size:11px;color:#DC2626;">QRIS dihapus (klik Simpan untuk menerapkan).</div>`;
+        };
+      }
+
+      container.querySelectorAll("[data-zoom-proof]").forEach((el) => {
+        el.onclick = () => {
+          const p = (state.payments || []).find((x) => x.id === el.dataset.zoomProof);
+          if (!p || !p.proofImage) return;
+          openModal(`
+            <div class="card-header">
+              <h3 class="card-title">🧾 Bukti Bayar: ${esc(p.guruName || p.guruId)}</h3>
+              <button type="button" class="btn btn-xs btn-outline" id="zp-close">✕</button>
+            </div>
+            <div style="text-align:center;">
+              <div style="font-weight:900;font-size:16px;color:#1D4ED8;margin-bottom:6px;">${formatRupiah(p.totalPay || p.amount)} (${esc(p.method)})</div>
+              <img src="${esc(p.proofImage)}" alt="Bukti Transfer" style="max-width:100%;border-radius:12px;border:1px solid #CBD5E1;" />
+            </div>
+          `);
+          document.getElementById("zp-close").onclick = closeModal;
+        };
+      });
+
+      container.querySelectorAll("[data-approve-pay]").forEach((btn) => {
+        btn.onclick = () => {
+          const p = (state.payments || []).find((x) => x.id === btn.dataset.approvePay);
+          if (!p) return;
+          showConfirmModal(
+            `Konfirmasi dana Rp ${(p.totalPay || p.amount || 0).toLocaleString("id-ID")} dari "${p.guruName}" sudah masuk? Fitur ${p.itemName} akan langsung diaktifkan (dan otomatis ambil 1 API Key dari stok jika tersedia).`,
+            async () => {
+              const res = await DB.approveManualPayment(p.id, {
+                aiDays: Number(aiCfg.defaultAiDays || aiCfg.tripayDefaultAiDays) || p.aiDays || 30,
+                notifDays: Number(aiCfg.defaultNotifDays || aiCfg.tripayDefaultNotifDays) || p.notifDays || 30,
+                autoClaimApiKey: true
+              });
+              showToast(`✅ Pembayaran diterima! PRO untuk ${p.guruName} aktif${res.claimedFromStock ? " + 1 API Key otomatis diambil dari stok!" : "!"}`, "success");
+            },
+            "Terima & Aktifkan PRO"
+          );
+        };
+      });
+
+      container.querySelectorAll("[data-reject-pay]").forEach((btn) => {
+        btn.onclick = () => {
+          const p = (state.payments || []).find((x) => x.id === btn.dataset.rejectPay);
+          if (!p) return;
+          showConfirmModal(
+            `Tolak bukti pembayaran dari "${p.guruName}" (${formatRupiah(p.totalPay || p.amount)})?`,
+            async () => {
+              await DB.rejectManualPayment(p.id, "Mutasi dana belum ditemukan / bukti tidak valid");
+              showToast("Bukti pembayaran ditolak & guru telah diberi notifikasi.");
+            },
+            "Tolak Pembayaran"
+          );
+        };
+      });
+
       document.getElementById("dev-ai-form").onsubmit = async (ev) => {
         ev.preventDefault();
         const saved = await DB.saveAiProConfig({
@@ -5226,10 +5744,21 @@
           priceAi: document.getElementById("dai-price-ai").value,
           priceNotif: document.getElementById("dai-price-notif").value,
           bundleDiscountPct: document.getElementById("dai-disc").value,
-          paymentInfo: document.getElementById("dai-pay").value
+          paymentInfo: document.getElementById("dai-pay").value,
+          manualPayEnabled: true,
+          qrisImageUrl: draftQrisUrl,
+          bankName: document.getElementById("dai-bank-name").value,
+          bankAccountNumber: document.getElementById("dai-bank-num").value,
+          bankAccountHolder: document.getElementById("dai-bank-holder").value,
+          gopayNumber: document.getElementById("dai-gopay-num").value,
+          ovoNumber: document.getElementById("dai-ovo-num").value,
+          ewalletHolder: document.getElementById("dai-bank-holder").value,
+          waNumber: document.getElementById("dai-wa-num").value,
+          defaultAiDays: document.getElementById("dai-def-ai-days").value,
+          defaultNotifDays: document.getElementById("dai-def-notif-days").value
         });
         state.aiProConfig = saved;
-        showToast("Pengaturan PRO, Harga & Diskon Bundel disimpan!", "success");
+        showToast("Pengaturan PRO, Rekening BCA, GoPay & OVO berhasil disimpan!", "success");
         renderDeveloperShell();
       };
 
