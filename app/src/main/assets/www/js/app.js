@@ -258,7 +258,7 @@
 
   const APP_INFO = {
     name: APP_MODE === "guru" ? "KelasKita Guru" : (APP_MODE === "siswa" ? "KelasKita Siswa" : "KelasKita Developer"),
-    version: "2.3.0",
+    version: "2.3.5",
     creator: "Hendro Atmoko",
     address: "Kemasan RT 02 RW 03",
     postalCode: "57555",
