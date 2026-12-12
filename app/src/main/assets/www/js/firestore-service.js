@@ -107,6 +107,9 @@
       this.lastVersion = "";
       this.channel = null;
       this.initialized = false;
+      this._enforcingDeadlines = false;
+      this._enforcingPro = false;
+      this._enforcedSubIds = new Set();
     }
 
     nowMs() {
@@ -590,8 +593,8 @@
       return doc || {
         id: "library",
         enabled: true,
-        title: "Perpustakaan Digital KelasKita MTs",
-        bloggerUrl: "",
+        title: "Perpustakaan Digital MTs Kemasan",
+        bloggerUrl: "https://perpusmtskemasan.blogspot.com",
         paidOverrides: {} // { [bookId]: { isPaid: true/false, price: 15000 } }
       };
     }
@@ -1272,74 +1275,83 @@
     }
 
     async enforceExpiredProSubscriptions(cachedUsers = null) {
-      const nowMs = this.nowMs();
-      const users = cachedUsers || await this.getAll("users");
-      let stoppedCount = 0;
+      if (this._enforcingPro) return 0;
+      this._enforcingPro = true;
+      try {
+        const nowMs = this.nowMs();
+        const users = cachedUsers || await this.getAll("users");
+        let stoppedCount = 0;
 
-      for (const u of users) {
-        if (u.role !== "guru") continue;
+        for (const u of users) {
+          if (u.role !== "guru") continue;
 
-        // Skema baru: cek masa aktif AI dan Notif secara terpisah
-        if (u.proAiEnabled !== undefined || u.proNotifEnabled !== undefined) {
-          let changed = false;
-          const patch = {};
-          const expiredNames = [];
+          // Skema baru: cek masa aktif AI dan Notif secara terpisah
+          if (u.proAiEnabled !== undefined || u.proNotifEnabled !== undefined) {
+            let changed = false;
+            const patch = {};
+            const expiredNames = [];
 
-          if (u.proAiEnabled && !u.proAiForever && Number(u.proAiDays) !== 9999 && u.proAiExpiresAt) {
-            const expMs = new Date(u.proAiExpiresAt).getTime();
+            if (u.proAiEnabled && !u.proAiForever && Number(u.proAiDays) !== 9999 && u.proAiExpiresAt) {
+              const expMs = new Date(u.proAiExpiresAt).getTime();
+              if (!isNaN(expMs) && nowMs >= expMs) {
+                patch.proAiEnabled = false;
+                patch.proAiStatus = "expired";
+                changed = true;
+                expiredNames.push("PRO AI (Chat & TTS)");
+              }
+            }
+
+            if (u.proNotifEnabled && !u.proNotifForever && Number(u.proNotifDays) !== 9999 && u.proNotifExpiresAt) {
+              const expMs = new Date(u.proNotifExpiresAt).getTime();
+              if (!isNaN(expMs) && nowMs >= expMs) {
+                patch.proNotifEnabled = false;
+                patch.proNotifStatus = "expired";
+                changed = true;
+                expiredNames.push("PRO Notifikasi Siswa");
+              }
+            }
+
+            if (changed) {
+              const nextAi = patch.proAiEnabled !== undefined ? patch.proAiEnabled : !!u.proAiEnabled;
+              const nextNotif = patch.proNotifEnabled !== undefined ? patch.proNotifEnabled : !!u.proNotifEnabled;
+              patch.isPro = nextAi || nextNotif;
+              patch.proPlan = (nextAi && nextNotif) ? "bundle" : (nextAi ? "ai" : (nextNotif ? "notif" : ""));
+              if (!patch.isPro) {
+                patch.proStatus = "expired";
+                patch.proStoppedAt = new Date(nowMs).toISOString();
+                patch.proStopReason = "Masa aktif Pro berakhir otomatis";
+              }
+              await this.updateDoc("users", u.id, patch);
+              const expNotifId = `proexp_${u.id}_${new Date(nowMs).toISOString().slice(0, 10)}`;
+              await this.setDoc("notifications", expNotifId, {
+                targetClass: null,
+                targetUserId: u.id,
+                type: "warning",
+                title: `⌛ Masa Aktif ${expiredNames.join(" & ")} Berakhir`,
+                body: `Masa aktif fitur ${expiredNames.join(" dan ")} Anda telah berakhir otomatis. Silakan hubungi Developer untuk perpanjangan.`,
+                refId: u.id,
+                senderName: "Developer KelasKita",
+                createdAt: new Date(nowMs).toISOString(),
+                readBy: []
+              });
+              stoppedCount++;
+            }
+            continue;
+          }
+
+          // Fallback akun lama (sebelum pemisahan masa aktif)
+          if (u.isPro && u.proExpiresAt) {
+            const expMs = new Date(u.proExpiresAt).getTime();
             if (!isNaN(expMs) && nowMs >= expMs) {
-              patch.proAiEnabled = false;
-              patch.proAiStatus = "expired";
-              changed = true;
-              expiredNames.push("PRO AI (Chat & TTS)");
+              await this.stopGuruPro(u.id, "Masa aktif Pro berakhir otomatis", true);
+              stoppedCount++;
             }
-          }
-
-          if (u.proNotifEnabled && !u.proNotifForever && Number(u.proNotifDays) !== 9999 && u.proNotifExpiresAt) {
-            const expMs = new Date(u.proNotifExpiresAt).getTime();
-            if (!isNaN(expMs) && nowMs >= expMs) {
-              patch.proNotifEnabled = false;
-              patch.proNotifStatus = "expired";
-              changed = true;
-              expiredNames.push("PRO Notifikasi Siswa");
-            }
-          }
-
-          if (changed) {
-            const nextAi = patch.proAiEnabled !== undefined ? patch.proAiEnabled : !!u.proAiEnabled;
-            const nextNotif = patch.proNotifEnabled !== undefined ? patch.proNotifEnabled : !!u.proNotifEnabled;
-            patch.isPro = nextAi || nextNotif;
-            patch.proPlan = (nextAi && nextNotif) ? "bundle" : (nextAi ? "ai" : (nextNotif ? "notif" : ""));
-            if (!patch.isPro) {
-              patch.proStatus = "expired";
-              patch.proStoppedAt = new Date(nowMs).toISOString();
-              patch.proStopReason = "Masa aktif Pro berakhir otomatis";
-            }
-            await this.updateDoc("users", u.id, patch);
-            await this.sendClassNotification({
-              targetClass: null,
-              targetUserId: u.id,
-              type: "warning",
-              title: `⌛ Masa Aktif ${expiredNames.join(" & ")} Berakhir`,
-              body: `Masa aktif fitur ${expiredNames.join(" dan ")} Anda telah berakhir otomatis. Silakan hubungi Developer untuk perpanjangan.`,
-              refId: u.id,
-              senderName: "Developer KelasKita"
-            });
-            stoppedCount++;
-          }
-          continue;
-        }
-
-        // Fallback akun lama (sebelum pemisahan masa aktif)
-        if (u.isPro && u.proExpiresAt) {
-          const expMs = new Date(u.proExpiresAt).getTime();
-          if (!isNaN(expMs) && nowMs >= expMs) {
-            await this.stopGuruPro(u.id, "Masa aktif Pro berakhir otomatis", true);
-            stoppedCount++;
           }
         }
+        return stoppedCount;
+      } finally {
+        this._enforcingPro = false;
       }
-      return stoppedCount;
     }
 
     // ================= AUTENTIKASI (PERSETUJUAN DEVELOPER / GURU, TANPA OTP) =================
@@ -1692,6 +1704,36 @@
       return cleared;
     }
 
+    async clearLearningDataOnly() {
+      const colsToClear = [
+        "materials",
+        "quizzes",
+        "material_logs",
+        "quiz_submissions",
+        "notifications"
+      ];
+      this._enforcedSubIds.clear();
+
+      if (this.mode === "cloud" && this.db) {
+        let deletedTotal = 0;
+        for (const col of colsToClear) {
+          const snap = await this.db.collection(col).get();
+          const docs = snap.docs || [];
+          for (let i = 0; i < docs.length; i += 400) {
+            const batch = this.db.batch();
+            docs.slice(i, i + 400).forEach((d) => batch.delete(d.ref));
+            await batch.commit();
+            deletedTotal += Math.min(400, docs.length - i);
+          }
+        }
+        return { mode: "cloud", deletedTotal };
+      }
+
+      colsToClear.forEach((c) => this._writeLocalCollection(c, []));
+      this._broadcastChange("ALL");
+      return { mode: "local", deletedTotal: colsToClear.length };
+    }
+
     async factoryResetDatabase() {
       const colsToWipe = [
         "users",
@@ -1936,69 +1978,81 @@
     }
 
     async enforceQuizDeadlines(cachedQuizzes = null, cachedUsers = null, cachedSubmissions = null) {
-      const nowMs = this.nowMs();
-      const quizzes = cachedQuizzes || await this.getAll("quizzes");
-      const users = cachedUsers || await this.getAll("users");
-      const submissions = cachedSubmissions || await this.getAll("quiz_submissions");
+      if (this._enforcingDeadlines) return 0;
+      this._enforcingDeadlines = true;
+      try {
+        const nowMs = this.nowMs();
+        const quizzes = cachedQuizzes || await this.getAll("quizzes");
+        const users = cachedUsers || await this.getAll("users");
+        const submissions = cachedSubmissions || await this.getAll("quiz_submissions");
 
-      const sentQuizzes = quizzes.filter((q) => q.status === "sent" && q.deadlineAt);
-      const students = users.filter((u) => u.role === "siswa");
-      let createdWarnings = 0;
+        const sentQuizzes = quizzes.filter((q) => q.status === "sent" && q.deadlineAt);
+        const students = users.filter((u) => u.role === "siswa");
+        let createdWarnings = 0;
 
-      for (const quiz of sentQuizzes) {
-        const deadlineMs = new Date(quiz.deadlineAt).getTime();
-        if (nowMs <= deadlineMs) continue;
+        for (const quiz of sentQuizzes) {
+          const deadlineMs = new Date(quiz.deadlineAt).getTime();
+          if (nowMs <= deadlineMs) continue;
 
-        const classStudents = students.filter(
-          (s) => (s.kelas || "").toUpperCase() === (quiz.targetClass || "").toUpperCase()
-        );
+          const classStudents = students.filter(
+            (s) => (s.kelas || "").toUpperCase() === (quiz.targetClass || "").toUpperCase()
+          );
 
-        for (const student of classStudents) {
-          const subId = `qsub_${quiz.id}_${student.id}`;
-          const existing = submissions.find((sub) => sub.id === subId);
+          for (const student of classStudents) {
+            const subId = `qsub_${quiz.id}_${student.id}`;
+            if (this._enforcedSubIds.has(subId)) continue;
+            const existing = submissions.find((sub) => sub.id === subId);
 
-          if (!existing || existing.status === "in_progress") {
-            const penaltyScore = quiz.latePenaltyScore !== undefined ? Number(quiz.latePenaltyScore) : 0;
-            const warningMsg = existing
-              ? `PERINGATAN: Anda membuka soal "${quiz.title}" tetapi melewati batas waktu tanpa mengumpulkan! Nilai otomatis: ${penaltyScore} (Buruk).`
-              : `PERINGATAN: Anda TIDAK MENGERJAKAN soal "${quiz.title}" hingga batas waktu berakhir! Nilai otomatis: ${penaltyScore} (Buruk).`;
+            if (!existing || existing.status === "in_progress") {
+              this._enforcedSubIds.add(subId);
+              const penaltyScore = quiz.latePenaltyScore !== undefined ? Number(quiz.latePenaltyScore) : 0;
+              const warningMsg = existing
+                ? `PERINGATAN: Anda membuka soal "${quiz.title}" tetapi melewati batas waktu tanpa mengumpulkan! Nilai otomatis: ${penaltyScore} (Buruk).`
+                : `PERINGATAN: Anda TIDAK MENGERJAKAN soal "${quiz.title}" hingga batas waktu berakhir! Nilai otomatis: ${penaltyScore} (Buruk).`;
 
-            await this.setDoc("quiz_submissions", subId, {
-              quizId: quiz.id,
-              quizTitle: quiz.title,
-              subjectName: quiz.subjectName,
-              targetClass: quiz.targetClass,
-              studentId: student.id,
-              studentNisn: student.nisn,
-              studentName: student.namaLengkap,
-              studentClass: student.kelas,
-              openedAt: existing ? existing.openedAt : null,
-              submittedAt: null,
-              answers: existing ? existing.answers : {},
-              score: penaltyScore,
-              maxScore: 100,
-              status: "late_missed",
-              warningIssued: true,
-              warningMessage: warningMsg,
-              penalizedAt: new Date(nowMs).toISOString()
-            });
+              await this.setDoc("quiz_submissions", subId, {
+                quizId: quiz.id,
+                quizTitle: quiz.title,
+                subjectName: quiz.subjectName,
+                targetClass: quiz.targetClass,
+                studentId: student.id,
+                studentNisn: student.nisn,
+                studentName: student.namaLengkap,
+                studentClass: student.kelas,
+                openedAt: existing ? existing.openedAt : null,
+                submittedAt: null,
+                answers: existing ? existing.answers : {},
+                score: penaltyScore,
+                maxScore: 100,
+                status: "late_missed",
+                warningIssued: true,
+                warningMessage: warningMsg,
+                penalizedAt: new Date(nowMs).toISOString()
+              });
 
-            await this.sendClassNotification({
-              targetClass: null,
-              targetUserId: student.id,
-              type: "warning",
-              title: `⚠️ PERINGATAN: Waktu Habis (${quiz.subjectName})`,
-              body: warningMsg,
-              refId: quiz.id,
-              senderName: "Sistem Penilaian KelasKita"
-            });
+              // Gunakan ID notifikasi deterministik agar MUSTAHIL terjadi spam/duplikat notif!
+              const warnNotifId = `warn_${quiz.id}_${student.id}`;
+              await this.setDoc("notifications", warnNotifId, {
+                targetClass: null,
+                targetUserId: student.id,
+                type: "warning",
+                title: `⚠️ PERINGATAN: Waktu Habis (${quiz.subjectName})`,
+                body: warningMsg,
+                refId: quiz.id,
+                senderName: "Sistem Penilaian KelasKita",
+                createdAt: new Date(nowMs).toISOString(),
+                readBy: []
+              });
 
-            createdWarnings++;
+              createdWarnings++;
+            }
           }
         }
-      }
 
-      return createdWarnings;
+        return createdWarnings;
+      } finally {
+        this._enforcingDeadlines = false;
+      }
     }
 
     // ================= SEED DATA DEMO (MODE LOKAL) =================
