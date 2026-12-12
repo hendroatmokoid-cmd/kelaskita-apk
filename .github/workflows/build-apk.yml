@@ -73,10 +73,10 @@ jobs:
       - name: Publish Direct Download Release (Guru & Siswa Public APKs)
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.3.5
-          name: KelasKita Suite v2.3.5 (Guru & Siswa MTs)
+          tag_name: v2.3.6
+          name: KelasKita Suite v2.3.6 (Guru & Siswa MTs)
           body: |
-            **KelasKita Suite v2.3.5 — Khusus MTs + Perpustakaan Digital & Pembaruan Lengkap**
+            **KelasKita Suite v2.3.6 — Khusus MTs + Perpustakaan Digital & Pembaruan Lengkap**
             1. **`KelasKita-Guru.apk`** — Aplikasi khusus Guru MTs (buat materi/soal 1 lembar Word, daftar siswa & nilai per kelas, setujui siswa, & fitur AI Pro Chat + TTS).
             2. **`KelasKita-Siswa.apk`** — Aplikasi khusus Siswa MTs (game soal anti-curang, cek jawaban salah, & prestasi PDF).
             *(Catatan: `KelasKita-Developer.apk` hanya tersedia secara privat di tab Actions Artifact untuk pengembang.)*
