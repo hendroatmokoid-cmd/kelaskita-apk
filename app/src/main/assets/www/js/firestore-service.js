@@ -32,7 +32,9 @@
     "quiz_submissions",
     "notifications",
     "payments",
-    "api_key_pool"
+    "api_key_pool",
+    "library_books",
+    "library_unlocks"
   ];
 
   // Akun khusus developer (TIDAK ditampilkan di halaman login aplikasi)
@@ -581,6 +583,272 @@
       });
     }
 
+    // ================= PERPUSTAKAAN DIGITAL (BLOGGER FEED + BUKU MANUAL + GRATIS/BERBAYAR) =================
+
+    async getLibraryConfig() {
+      const doc = await this.getById("app_config", "library");
+      return doc || {
+        id: "library",
+        enabled: true,
+        title: "Perpustakaan Digital KelasKita MTs",
+        bloggerUrl: "",
+        paidOverrides: {} // { [bookId]: { isPaid: true/false, price: 15000 } }
+      };
+    }
+
+    async saveLibraryConfig(data) {
+      const existing = await this.getLibraryConfig();
+      return this.setDoc("app_config", "library", {
+        enabled: data.enabled !== undefined ? !!data.enabled : existing.enabled,
+        title: (data.title !== undefined ? data.title : existing.title || "Perpustakaan Digital KelasKita MTs").trim(),
+        bloggerUrl: (data.bloggerUrl !== undefined ? data.bloggerUrl : existing.bloggerUrl || "").trim().replace(/\/+$/, ""),
+        paidOverrides: data.paidOverrides !== undefined ? data.paidOverrides : (existing.paidOverrides || {}),
+        updatedAt: this.nowISO()
+      });
+    }
+
+    /**
+     * Ambil daftar buku otomatis dari Feed JSONP Blogger (100% bebas CORS & 0 kuota Firestore Spark!)
+     */
+    fetchBloggerBooks(bloggerUrl, maxResults = 60) {
+      return new Promise((resolve, reject) => {
+        const cleanUrl = String(bloggerUrl || "").trim().replace(/\/+$/, "");
+        if (!cleanUrl) return resolve([]);
+
+        const cbName = "__kkBloggerCb_" + Date.now() + "_" + Math.floor(Math.random() * 9999);
+        const script = document.createElement("script");
+        let done = false;
+
+        const cleanup = () => {
+          done = true;
+          try { delete global[cbName]; } catch (e) { global[cbName] = undefined; }
+          if (script.parentNode) script.parentNode.removeChild(script);
+        };
+
+        const timer = setTimeout(() => {
+          if (!done) {
+            cleanup();
+            reject(new Error("Waktu koneksi ke Blogger habis. Pastikan URL blog benar & bersifat publik."));
+          }
+        }, 12000);
+
+        global[cbName] = (feedJson) => {
+          clearTimeout(timer);
+          cleanup();
+          try {
+            const entries = (feedJson && feedJson.feed && feedJson.feed.entry) || [];
+            const books = entries.map((entry, idx) => {
+              const rawId = (entry.id && entry.id.$t) || ("blog_" + idx);
+              const postIdMatch = rawId.match(/post-(\d+)/);
+              const id = "blog_" + (postIdMatch ? postIdMatch[1] : idx);
+              const title = (entry.title && entry.title.$t) || "Buku Tanpa Judul";
+              const contentHtml = (entry.content && entry.content.$t) || (entry.summary && entry.summary.$t) || "";
+              const publishedAt = (entry.published && entry.published.$t) || "";
+              const author = (entry.author && entry.author[0] && entry.author[0].name && entry.author[0].name.$t) || "Perpustakaan MTs";
+              const categories = (entry.category || []).map((c) => c.term).filter(Boolean);
+
+              // Deteksi sampul buku HD dari media$thumbnail atau <img> pertama di artikel
+              let coverUrl = (entry.media$thumbnail && entry.media$thumbnail.url) || "";
+              if (coverUrl) {
+                coverUrl = coverUrl.replace(/\/s\d+(-c)?\//, "/s720/").replace(/=s\d+(-c)?/, "=s720");
+              } else {
+                const imgMatch = contentHtml.match(/<img[^>]+src=["']([^"']+)["']/i);
+                if (imgMatch) coverUrl = imgMatch[1];
+              }
+
+              // Deteksi otomatis label Blogger: "Berbayar" / "Premium" & "Rp15000" / "Harga:15000"
+              let isPaid = categories.some((t) => /^(berbayar|premium|paid|pro)$/i.test(t.trim()));
+              let price = isPaid ? 15000 : 0;
+              categories.forEach((t) => {
+                const m = t.trim().match(/^(?:rp|harga[:\s]?)\s*(\d[\d.]*)$/i);
+                if (m) {
+                  price = parseInt(m[1].replace(/\./g, ""), 10) || 15000;
+                  isPaid = price > 0;
+                }
+              });
+
+              const plainText = contentHtml.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+              const synopsis = plainText.slice(0, 150) + (plainText.length > 150 ? "..." : "");
+              const displayCats = categories.filter((t) => !/^(gratis|free|berbayar|premium|paid|pro|rp\d.*|harga[:\s]?\d.*)$/i.test(t.trim()));
+
+              return {
+                id,
+                source: "blogger",
+                title,
+                author,
+                category: displayCats[0] || "Umum MTs",
+                categories: displayCats,
+                coverUrl,
+                synopsis,
+                contentHtml,
+                pdfUrl: "",
+                isPaid,
+                price,
+                publishedAt
+              };
+            });
+            resolve(books);
+          } catch (err) {
+            reject(err);
+          }
+        };
+
+        script.onerror = () => {
+          clearTimeout(timer);
+          cleanup();
+          reject(new Error("Gagal memuat feed Blogger. Periksa URL blog Anda (contoh: https://namablog.blogspot.com)."));
+        };
+
+        script.src = `${cleanUrl}/feeds/posts/default?alt=json-in-script&max-results=${maxResults}&callback=${cbName}`;
+        document.head.appendChild(script);
+      });
+    }
+
+    async saveManualLibraryBook(bookData) {
+      const id = bookData.id || this.generateId("book");
+      return this.setDoc("library_books", id, {
+        source: "manual",
+        title: (bookData.title || "").trim(),
+        author: (bookData.author || "Perpustakaan KelasKita MTs").trim(),
+        category: (bookData.category || "Pelajaran MTs").trim(),
+        coverUrl: (bookData.coverUrl || "").trim(),
+        synopsis: (bookData.synopsis || "").trim(),
+        contentHtml: bookData.contentHtml || "",
+        pdfUrl: (bookData.pdfUrl || "").trim(),
+        isPaid: !!bookData.isPaid,
+        price: bookData.isPaid ? Math.max(1000, Number(bookData.price) || 15000) : 0,
+        publishedAt: bookData.publishedAt || this.nowISO(),
+        updatedAt: this.nowISO()
+      });
+    }
+
+    async deleteManualLibraryBook(bookId) {
+      return this.deleteDoc("library_books", bookId);
+    }
+
+    async submitBookPurchasePayment({ user, book, uniqueCode, totalPay, method, proofImage, senderNote }) {
+      const nowIso = this.nowISO();
+      const payId = `BOOK_${Date.now()}_${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+      const doc = {
+        id: payId,
+        merchantRef: payId,
+        type: "book_purchase",
+        bookId: book.id,
+        bookTitle: book.title,
+        guruId: user.id, // field user pembayar (bisa guru atau siswa)
+        userId: user.id,
+        userRole: user.role,
+        guruName: user.namaLengkap || "",
+        guruNisp: user.role === "guru" ? (user.nisp || "") : (user.nisn || ""),
+        plan: "book",
+        itemName: `📚 Buku: ${book.title}`,
+        method,
+        paymentName: method,
+        amount: Number(book.price) || 0,
+        uniqueCode: Number(uniqueCode) || 0,
+        totalPay: Number(totalPay) || Number(book.price) || 0,
+        proofImage: proofImage || "",
+        senderNote: (senderNote || "").trim(),
+        status: "WAITING_CONFIRMATION",
+        activated: false,
+        createdAt: nowIso
+      };
+      await this.setDoc("payments", payId, doc);
+      await this.sendClassNotification({
+        targetClass: null,
+        targetUserId: DEVELOPER_ACCOUNT.id,
+        type: "pro_request",
+        title: `📚 Pembelian Buku Rp ${doc.totalPay.toLocaleString("id-ID")}`,
+        body: `${user.namaLengkap} (${user.role}) mengirim bukti bayar untuk buku "${book.title}" via ${method}.`,
+        refId: payId,
+        senderName: user.namaLengkap
+      });
+      return doc;
+    }
+
+    async unlockBookForUser(userId, bookId, bookTitle = "") {
+      const uid = `${userId}__${bookId}`;
+      await this.setDoc("library_unlocks", uid, {
+        userId,
+        bookId,
+        bookTitle,
+        unlockedAt: this.nowISO()
+      });
+      await this.sendClassNotification({
+        targetClass: null,
+        targetUserId: userId,
+        type: "pro_status",
+        title: `📚 Buku "${bookTitle || "Perpustakaan"}" Sudah Terbuka!`,
+        body: `Selamat! Akses penuh buku "${bookTitle}" di Perpustakaan KelasKita telah diaktifkan. Selamat membaca!`,
+        refId: bookId,
+        senderName: "Perpustakaan KelasKita"
+      });
+      return true;
+    }
+
+    // ================= UPDATE PROFIL & PASSWORD GURU =================
+
+    async updateOwnProfile(userId, form, currentPassword = "") {
+      const existing = await this.getById("users", userId);
+      if (!existing) throw new Error("Data profil tidak ditemukan.");
+      const newPass = (form.newPassword || "").trim();
+      if (newPass && newPass.length < 6) {
+        throw new Error("Password baru minimal 6 karakter.");
+      }
+
+      // Jika di Cloud mode dan Guru mengganti password, sinkronkan juga ke Firebase Authentication
+      if (newPass && this.mode === "cloud" && this.auth && this.auth.currentUser) {
+        try {
+          await this.auth.currentUser.updatePassword(newPass);
+        } catch (err) {
+          if (err && err.code === "auth/requires-recent-login" && global.firebase && global.firebase.auth) {
+            const oldPwd = currentPassword || existing.password || "";
+            if (!oldPwd) throw new Error("Sesi login sudah lama. Silakan logout lalu login ulang sebelum mengganti password.");
+            const cred = global.firebase.auth.EmailAuthProvider.credential(this.auth.currentUser.email, oldPwd);
+            await this.auth.currentUser.reauthenticateWithCredential(cred);
+            await this.auth.currentUser.updatePassword(newPass);
+          } else {
+            throw new Error("Gagal mengubah password login: " + (err.message || err));
+          }
+        }
+      }
+
+      const patch = {
+        namaLengkap: (form.namaLengkap || existing.namaLengkap).trim(),
+        ttl: (form.ttl || "").trim(),
+        alamat: (form.alamat || "").trim(),
+        noHp: (form.noHp || "").trim(),
+        updatedAt: this.nowISO()
+      };
+      if (existing.role === "guru") {
+        patch.waliKelas = (form.waliKelas || "").trim().toUpperCase();
+      } else {
+        patch.kelas = (form.kelas || "").trim().toUpperCase();
+      }
+      if (newPass) {
+        patch.password = newPass;
+      }
+
+      return this.updateDoc("users", userId, patch);
+    }
+
+    // ================= CRUD MAPEL (GURU & DEVELOPER) =================
+
+    async updateSubject(subjectId, { name, icon, color }) {
+      const cleanName = (name || "").trim();
+      if (!cleanName) throw new Error("Nama mata pelajaran wajib diisi.");
+      return this.updateDoc("subjects", subjectId, {
+        name: cleanName,
+        icon: (icon || "📘").trim(),
+        color: (color || "#2563EB").trim(),
+        updatedAt: this.nowISO()
+      });
+    }
+
+    async deleteSubject(subjectId) {
+      return this.deleteDoc("subjects", subjectId);
+    }
+
     // ================= PEMBAYARAN LANGSUNG (QRIS PRIBADI + E-WALLET + REK BANK, 0% ADMIN) =================
 
     async submitManualPayment({
@@ -644,6 +912,20 @@
     async approveManualPayment(paymentId, { aiDays = null, notifDays = null, autoClaimApiKey = true } = {}) {
       const pay = await this.getById("payments", paymentId);
       if (!pay) throw new Error("Data pembayaran tidak ditemukan.");
+
+      // Jika transaksi pembelian Buku Perpustakaan Berbayar -> langsung buka akses buku!
+      if (pay.type === "book_purchase" && pay.bookId) {
+        const targetUid = pay.userId || pay.guruId;
+        await this.unlockBookForUser(targetUid, pay.bookId, pay.bookTitle || pay.itemName || "");
+        await this.updateDoc("payments", paymentId, {
+          status: "PAID",
+          activated: true,
+          paidAt: this.nowISO(),
+          paidAmount: Number(pay.totalPay || pay.amount) || 0
+        });
+        return { claimedFromStock: false, bookUnlocked: true };
+      }
+
       const guru = await this.getById("users", pay.guruId);
       if (!guru) throw new Error("Akun guru tidak ditemukan.");
 
