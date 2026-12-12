@@ -258,7 +258,7 @@
 
   const APP_INFO = {
     name: APP_MODE === "guru" ? "KelasKita Guru" : (APP_MODE === "siswa" ? "KelasKita Siswa" : "KelasKita Developer"),
-    version: "2.3.6",
+    version: "2.3.7",
     creator: "Hendro Atmoko",
     address: "Kemasan RT 02 RW 03",
     postalCode: "57555",
@@ -640,16 +640,22 @@
     const totalPay = (Number(planMeta.amount) || 0) + uniqueCode;
     let proofDataUrl = "";
 
-    const hasBank = !!(cfg.bankAccountNumber && cfg.bankAccountNumber.trim());
-    const hasGopay = !!(cfg.gopayNumber && cfg.gopayNumber.trim());
-    const hasOvo = !!(cfg.ovoNumber && cfg.ovoNumber.trim());
+    const bankName = (cfg.bankName || "").trim() || "BCA";
+    const bankAccNum = (cfg.bankAccountNumber || "").trim() || "0941487423";
+    const gopayNum = (cfg.gopayNumber || "").trim() || "085725157969";
+    const ovoNum = (cfg.ovoNumber || "").trim() || "085725157969";
+    const danaNum = (cfg.danaNumber || "").trim() || "085725157969";
+    const hasBank = !!bankAccNum;
+    const hasGopay = !!gopayNum;
+    const hasOvo = !!ovoNum;
+    const hasDana = !!danaNum;
     const hasQris = !!(cfg.qrisImageUrl && cfg.qrisImageUrl.trim());
-    const holderName = cfg.bankAccountHolder || "Hendro Atmoko";
-    const ewHolder = cfg.ewalletHolder || holderName;
+    const holderName = (cfg.bankAccountHolder || "").trim() || "Hendro Atmoko";
+    const ewHolder = (cfg.ewalletHolder || "").trim() || holderName;
 
     openModal(`
       <div class="card-header">
-        <h3 class="card-title">💳 Pembayaran BCA / GoPay / OVO</h3>
+        <h3 class="card-title">💳 Pembayaran BCA / GoPay / OVO / DANA</h3>
         <button type="button" class="btn btn-xs btn-outline" id="mp-close">✕</button>
       </div>
 
@@ -664,13 +670,13 @@
 
       ${hasBank ? `
         <div style="background:#EFF6FF;border:1.5px solid #BFDBFE;border-radius:11px;padding:10px 12px;margin-bottom:8px;">
-          <div style="font-weight:800;font-size:12px;color:#1E3A8A;margin-bottom:3px;">🏦 Transfer Bank ${esc(cfg.bankName || "BCA")}</div>
+          <div style="font-weight:800;font-size:12px;color:#1E3A8A;margin-bottom:3px;">🏦 Transfer Bank ${esc(bankName)}</div>
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
             <div>
-              <div style="font-size:16px;font-weight:900;letter-spacing:0.8px;color:#0F172A;">${esc(cfg.bankAccountNumber)}</div>
+              <div style="font-size:16px;font-weight:900;letter-spacing:0.8px;color:#0F172A;">${esc(bankAccNum)}</div>
               <div style="font-size:11.5px;color:var(--text-muted);">a.n. <b>${esc(holderName)}</b></div>
             </div>
-            <button type="button" class="btn btn-xs btn-primary" data-copy-txt="${esc(cfg.bankAccountNumber)}">📋 Salin</button>
+            <button type="button" class="btn btn-xs btn-primary" data-copy-txt="${esc(bankAccNum)}">📋 Salin</button>
           </div>
         </div>
       ` : ""}
@@ -680,10 +686,10 @@
           <div style="font-weight:800;font-size:12px;color:#065F46;margin-bottom:3px;">💚 Transfer GoPay</div>
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
             <div>
-              <div style="font-size:16px;font-weight:900;letter-spacing:0.8px;color:#065F46;">${esc(cfg.gopayNumber)}</div>
+              <div style="font-size:16px;font-weight:900;letter-spacing:0.8px;color:#065F46;">${esc(gopayNum)}</div>
               <div style="font-size:11.5px;color:var(--text-muted);">a.n. <b>${esc(ewHolder)}</b></div>
             </div>
-            <button type="button" class="btn btn-xs btn-success" data-copy-txt="${esc(cfg.gopayNumber)}">📋 Salin</button>
+            <button type="button" class="btn btn-xs btn-success" data-copy-txt="${esc(gopayNum)}">📋 Salin</button>
           </div>
         </div>
       ` : ""}
@@ -693,10 +699,23 @@
           <div style="font-weight:800;font-size:12px;color:#5B21B6;margin-bottom:3px;">💜 Transfer OVO</div>
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
             <div>
-              <div style="font-size:16px;font-weight:900;letter-spacing:0.8px;color:#5B21B6;">${esc(cfg.ovoNumber)}</div>
+              <div style="font-size:16px;font-weight:900;letter-spacing:0.8px;color:#5B21B6;">${esc(ovoNum)}</div>
               <div style="font-size:11.5px;color:var(--text-muted);">a.n. <b>${esc(ewHolder)}</b></div>
             </div>
-            <button type="button" class="btn btn-xs btn-purple" data-copy-txt="${esc(cfg.ovoNumber)}">📋 Salin</button>
+            <button type="button" class="btn btn-xs btn-purple" data-copy-txt="${esc(ovoNum)}">📋 Salin</button>
+          </div>
+        </div>
+      ` : ""}
+
+      ${hasDana ? `
+        <div style="background:#E0F2FE;border:1.5px solid #7DD3FC;border-radius:11px;padding:10px 12px;margin-bottom:8px;">
+          <div style="font-weight:800;font-size:12px;color:#0369A1;margin-bottom:3px;">💙 Transfer DANA</div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <div>
+              <div style="font-size:16px;font-weight:900;letter-spacing:0.8px;color:#0369A1;">${esc(danaNum)}</div>
+              <div style="font-size:11.5px;color:var(--text-muted);">a.n. <b>${esc(ewHolder)}</b></div>
+            </div>
+            <button type="button" class="btn btn-xs btn-primary" data-copy-txt="${esc(danaNum)}">📋 Salin</button>
           </div>
         </div>
       ` : ""}
@@ -711,12 +730,6 @@
         </div>
       ` : ""}
 
-      ${(!hasBank && !hasGopay && !hasOvo && !hasQris) ? `
-        <div class="alert-box alert-info" style="font-size:12px;">
-          ${esc(cfg.paymentInfo || "Hubungi Developer untuk mendapatkan nomor rekening BCA / GoPay / OVO.")}
-        </div>
-      ` : ""}
-
       <form id="mp-submit-form" style="border-top:1px dashed #CBD5E1;padding-top:10px;margin-top:6px;">
         <div class="form-group">
           <label class="form-label">Metode Pembayaran yang Anda Gunakan *</label>
@@ -724,6 +737,7 @@
             <option value="Bank BCA">🏦 Transfer Bank BCA</option>
             <option value="GoPay">💚 GoPay</option>
             <option value="OVO">💜 OVO</option>
+            <option value="DANA">💙 DANA</option>
             ${hasQris ? `<option value="QRIS">📱 QRIS</option>` : ""}
           </select>
         </div>
@@ -5147,11 +5161,13 @@
     const uniqueCode = Math.floor(101 + Math.random() * 388);
     const totalPay = (Number(book.price) || 15000) + uniqueCode;
     let proofDataUrl = "";
-    const hasBank = !!(cfg.bankAccountNumber && cfg.bankAccountNumber.trim());
-    const hasGopay = !!(cfg.gopayNumber && cfg.gopayNumber.trim());
-    const hasOvo = !!(cfg.ovoNumber && cfg.ovoNumber.trim());
+    const bankName = (cfg.bankName || "").trim() || "BCA";
+    const bankAccNum = (cfg.bankAccountNumber || "").trim() || "0941487423";
+    const gopayNum = (cfg.gopayNumber || "").trim() || "085725157969";
+    const ovoNum = (cfg.ovoNumber || "").trim() || "085725157969";
+    const danaNum = (cfg.danaNumber || "").trim() || "085725157969";
     const hasQris = !!(cfg.qrisImageUrl && cfg.qrisImageUrl.trim());
-    const holderName = cfg.bankAccountHolder || "Hendro Atmoko";
+    const holderName = (cfg.bankAccountHolder || "").trim() || "Hendro Atmoko";
 
     openModal(`
       <div class="card-header">
@@ -5166,9 +5182,10 @@
         </div>
         <button type="button" class="btn btn-xs btn-warning" id="bp-copy-tot" style="margin-top:6px;">📋 Salin Nominal (${totalPay})</button>
       </div>
-      ${hasBank ? `<div style="background:#EFF6FF;padding:8px 10px;border-radius:9px;margin-bottom:6px;font-size:12px;display:flex;justify-content:space-between;align-items:center;"><div>🏦 <b>${esc(cfg.bankName || "BCA")}:</b> ${esc(cfg.bankAccountNumber)} (${esc(holderName)})</div><button type="button" class="btn btn-xs btn-primary" data-bp-cp="${esc(cfg.bankAccountNumber)}">Salin</button></div>` : ""}
-      ${hasGopay ? `<div style="background:#ECFDF5;padding:8px 10px;border-radius:9px;margin-bottom:6px;font-size:12px;display:flex;justify-content:space-between;align-items:center;"><div>💚 <b>GoPay:</b> ${esc(cfg.gopayNumber)} (${esc(holderName)})</div><button type="button" class="btn btn-xs btn-success" data-bp-cp="${esc(cfg.gopayNumber)}">Salin</button></div>` : ""}
-      ${hasOvo ? `<div style="background:#F5F3FF;padding:8px 10px;border-radius:9px;margin-bottom:6px;font-size:12px;display:flex;justify-content:space-between;align-items:center;"><div>💜 <b>OVO:</b> ${esc(cfg.ovoNumber)} (${esc(holderName)})</div><button type="button" class="btn btn-xs btn-purple" data-bp-cp="${esc(cfg.ovoNumber)}">Salin</button></div>` : ""}
+      <div style="background:#EFF6FF;padding:8px 10px;border-radius:9px;margin-bottom:6px;font-size:12px;display:flex;justify-content:space-between;align-items:center;"><div>🏦 <b>${esc(bankName)}:</b> ${esc(bankAccNum)} (${esc(holderName)})</div><button type="button" class="btn btn-xs btn-primary" data-bp-cp="${esc(bankAccNum)}">Salin</button></div>
+      <div style="background:#ECFDF5;padding:8px 10px;border-radius:9px;margin-bottom:6px;font-size:12px;display:flex;justify-content:space-between;align-items:center;"><div>💚 <b>GoPay:</b> ${esc(gopayNum)} (${esc(holderName)})</div><button type="button" class="btn btn-xs btn-success" data-bp-cp="${esc(gopayNum)}">Salin</button></div>
+      <div style="background:#F5F3FF;padding:8px 10px;border-radius:9px;margin-bottom:6px;font-size:12px;display:flex;justify-content:space-between;align-items:center;"><div>💜 <b>OVO:</b> ${esc(ovoNum)} (${esc(holderName)})</div><button type="button" class="btn btn-xs btn-purple" data-bp-cp="${esc(ovoNum)}">Salin</button></div>
+      <div style="background:#E0F2FE;padding:8px 10px;border-radius:9px;margin-bottom:6px;font-size:12px;display:flex;justify-content:space-between;align-items:center;"><div>💙 <b>DANA:</b> ${esc(danaNum)} (${esc(holderName)})</div><button type="button" class="btn btn-xs btn-primary" data-bp-cp="${esc(danaNum)}">Salin</button></div>
       ${hasQris ? `<div style="text-align:center;margin:8px 0;"><img src="${esc(cfg.qrisImageUrl)}" style="max-width:190px;border-radius:10px;border:1px solid #CBD5E1;" /></div>` : ""}
       <form id="bp-form" style="margin-top:8px;">
         <div class="form-group">
@@ -5177,6 +5194,7 @@
             <option value="Bank BCA">🏦 Bank BCA</option>
             <option value="GoPay">💚 GoPay</option>
             <option value="OVO">💜 OVO</option>
+            <option value="DANA">💙 DANA</option>
             ${hasQris ? `<option value="QRIS">📱 QRIS</option>` : ""}
           </select>
         </div>
@@ -6667,9 +6685,9 @@
               <textarea class="form-control" id="dai-pay" placeholder="Catatan tambahan untuk guru">${esc(aiCfg.paymentInfo || "")}</textarea>
             </div>
 
-            <!-- PEMBAYARAN LANGSUNG: BCA + GOPAY + OVO (+ QRIS OPSIONAL, 0% ADMIN) -->
+            <!-- PEMBAYARAN LANGSUNG: BCA + GOPAY + OVO + DANA (+ QRIS OPSIONAL, 0% ADMIN) -->
             <div style="border:1.5px solid #10B981;background:#ECFDF5;border-radius:12px;padding:10px 12px;margin-bottom:12px;">
-              <div style="font-weight:900;font-size:13px;color:#065F46;margin-bottom:6px;">🏦 Rekening Pembayaran Developer (BCA, GoPay, OVO · 0% Admin)</div>
+              <div style="font-weight:900;font-size:13px;color:#065F46;margin-bottom:6px;">🏦 Rekening Pembayaran Developer (BCA, GoPay, OVO, DANA · 0% Admin)</div>
 
               <div class="form-row">
                 <div class="form-group" style="margin-bottom:8px;">
@@ -6678,7 +6696,7 @@
                 </div>
                 <div class="form-group" style="margin-bottom:8px;">
                   <label class="form-label" style="font-size:11.5px;">Nomor Rekening BCA</label>
-                  <input type="text" class="form-control" id="dai-bank-num" value="${esc(aiCfg.bankAccountNumber || "")}" placeholder="Contoh: 0123456789" />
+                  <input type="text" class="form-control" id="dai-bank-num" value="${esc(aiCfg.bankAccountNumber || "0941487423")}" placeholder="0941487423" />
                 </div>
               </div>
               <div class="form-row">
@@ -6687,19 +6705,23 @@
                   <input type="text" class="form-control" id="dai-bank-holder" value="${esc(aiCfg.bankAccountHolder || "Hendro Atmoko")}" placeholder="Hendro Atmoko" />
                 </div>
                 <div class="form-group" style="margin-bottom:8px;">
-                  <label class="form-label" style="font-size:11.5px;">💬 No. WhatsApp Konfirmasi (Opsional)</label>
-                  <input type="text" class="form-control" id="dai-wa-num" value="${esc(aiCfg.waNumber || "")}" placeholder="0812xxxxxxxx" />
+                  <label class="form-label" style="font-size:11.5px;">💬 No. WhatsApp Konfirmasi</label>
+                  <input type="text" class="form-control" id="dai-wa-num" value="${esc(aiCfg.waNumber || "085725157969")}" placeholder="085725157969" />
                 </div>
               </div>
               <div class="form-row">
                 <div class="form-group" style="margin-bottom:8px;">
                   <label class="form-label" style="font-size:11.5px;">💚 Nomor HP GoPay</label>
-                  <input type="text" class="form-control" id="dai-gopay-num" value="${esc(aiCfg.gopayNumber || "")}" placeholder="08xxxxxxxxxx" />
+                  <input type="text" class="form-control" id="dai-gopay-num" value="${esc(aiCfg.gopayNumber || "085725157969")}" placeholder="085725157969" />
                 </div>
                 <div class="form-group" style="margin-bottom:8px;">
                   <label class="form-label" style="font-size:11.5px;">💜 Nomor HP OVO</label>
-                  <input type="text" class="form-control" id="dai-ovo-num" value="${esc(aiCfg.ovoNumber || "")}" placeholder="08xxxxxxxxxx" />
+                  <input type="text" class="form-control" id="dai-ovo-num" value="${esc(aiCfg.ovoNumber || "085725157969")}" placeholder="085725157969" />
                 </div>
+              </div>
+              <div class="form-group" style="margin-bottom:8px;">
+                <label class="form-label" style="font-size:11.5px;">💙 Nomor HP DANA</label>
+                <input type="text" class="form-control" id="dai-dana-num" value="${esc(aiCfg.danaNumber || "085725157969")}" placeholder="085725157969" />
               </div>
 
               <div class="form-group" style="margin-bottom:8px;">
@@ -7103,6 +7125,7 @@
           bankAccountHolder: document.getElementById("dai-bank-holder").value,
           gopayNumber: document.getElementById("dai-gopay-num").value,
           ovoNumber: document.getElementById("dai-ovo-num").value,
+          danaNumber: document.getElementById("dai-dana-num").value,
           ewalletHolder: document.getElementById("dai-bank-holder").value,
           waNumber: document.getElementById("dai-wa-num").value,
           defaultAiDays: document.getElementById("dai-def-ai-days").value,

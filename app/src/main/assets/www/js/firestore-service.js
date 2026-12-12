@@ -541,25 +541,38 @@
 
     async getAiProConfig() {
       const doc = await this.getById("app_config", "ai_pro");
-      return doc || {
+      const defaults = {
         id: "ai_pro",
         enabled: false,
         apiKey: "",
         priceAi: 100000,
         priceNotif: 75000,
         bundleDiscountPct: 35,
-        paymentInfo: "Transfer ke Rekening BCA / GoPay / OVO Developer lalu unggah bukti transfer di aplikasi.",
+        paymentInfo: "Transfer ke Rekening BCA (0941487423) atau GoPay / OVO / DANA (085725157969) a.n. Hendro Atmoko lalu unggah bukti transfer di aplikasi.",
         manualPayEnabled: true,
         qrisImageUrl: "",
         bankName: "BCA",
-        bankAccountNumber: "",
+        bankAccountNumber: "0941487423",
         bankAccountHolder: "Hendro Atmoko",
-        gopayNumber: "",
-        ovoNumber: "",
+        gopayNumber: "085725157969",
+        ovoNumber: "085725157969",
+        danaNumber: "085725157969",
         ewalletHolder: "Hendro Atmoko",
-        waNumber: "",
+        waNumber: "085725157969",
         defaultAiDays: 30,
         defaultNotifDays: 30
+      };
+      if (!doc) return defaults;
+      return {
+        ...defaults,
+        ...doc,
+        bankName: (doc.bankName || "").trim() || defaults.bankName,
+        bankAccountNumber: (doc.bankAccountNumber || "").trim() || defaults.bankAccountNumber,
+        bankAccountHolder: (doc.bankAccountHolder || "").trim() || defaults.bankAccountHolder,
+        gopayNumber: (doc.gopayNumber || "").trim() || defaults.gopayNumber,
+        ovoNumber: (doc.ovoNumber || "").trim() || defaults.ovoNumber,
+        danaNumber: (doc.danaNumber || "").trim() || defaults.danaNumber,
+        ewalletHolder: (doc.ewalletHolder || "").trim() || defaults.ewalletHolder
       };
     }
 
@@ -574,11 +587,12 @@
         manualPayEnabled: data.manualPayEnabled !== undefined ? !!data.manualPayEnabled : true,
         qrisImageUrl: data.qrisImageUrl !== undefined ? String(data.qrisImageUrl) : "",
         bankName: (data.bankName || "BCA").trim(),
-        bankAccountNumber: (data.bankAccountNumber || "").trim(),
-        bankAccountHolder: (data.bankAccountHolder || "").trim(),
-        gopayNumber: (data.gopayNumber || "").trim(),
-        ovoNumber: (data.ovoNumber || "").trim(),
-        ewalletHolder: (data.ewalletHolder || data.bankAccountHolder || "").trim(),
+        bankAccountNumber: (data.bankAccountNumber || "0941487423").trim(),
+        bankAccountHolder: (data.bankAccountHolder || "Hendro Atmoko").trim(),
+        gopayNumber: (data.gopayNumber || "085725157969").trim(),
+        ovoNumber: (data.ovoNumber || "085725157969").trim(),
+        danaNumber: (data.danaNumber || "085725157969").trim(),
+        ewalletHolder: (data.ewalletHolder || data.bankAccountHolder || "Hendro Atmoko").trim(),
         waNumber: (data.waNumber || "").trim(),
         defaultAiDays: Math.max(1, parseInt(data.defaultAiDays, 10) || 30),
         defaultNotifDays: Math.max(1, parseInt(data.defaultNotifDays, 10) || 30),
