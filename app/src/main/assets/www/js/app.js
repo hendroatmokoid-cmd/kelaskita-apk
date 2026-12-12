@@ -258,7 +258,7 @@
 
   const APP_INFO = {
     name: APP_MODE === "guru" ? "KelasKita Guru" : (APP_MODE === "siswa" ? "KelasKita Siswa" : "KelasKita Developer"),
-    version: "2.3.5",
+    version: "2.3.6",
     creator: "Hendro Atmoko",
     address: "Kemasan RT 02 RW 03",
     postalCode: "57555",
@@ -5095,15 +5095,24 @@
       const ov = overrides[b.id];
       const isPaid = ov && ov.isPaid !== undefined ? !!ov.isPaid : !!b.isPaid;
       const price = isPaid ? (ov && ov.price !== undefined ? Number(ov.price) : (Number(b.price) || 15000)) : 0;
-      return { ...b, isPaid, price };
+      const rawRent = ov && ov.rentDays !== undefined ? Number(ov.rentDays) : (Number(b.rentDays) || 0);
+      const rentDays = isPaid && rawRent > 0 && rawRent !== 9999 ? rawRent : 0;
+      return { ...b, isPaid, price, rentDays };
     }).sort((a, b) => new Date(b.publishedAt || b.updatedAt || 0) - new Date(a.publishedAt || a.updatedAt || 0));
+  }
+
+  function getBookUnlockRecord(book) {
+    if (!book || !state.user) return null;
+    return (state.libraryUnlocks || []).find((u) => u.userId === state.user.id && u.bookId === book.id) || null;
   }
 
   function isBookUnlockedForCurrentUser(book) {
     if (!book || !book.isPaid) return true;
     if (state.user && state.user.role === "developer") return true;
-    if (!state.user) return false;
-    return (state.libraryUnlocks || []).some((u) => u.userId === state.user.id && u.bookId === book.id);
+    const rec = getBookUnlockRecord(book);
+    if (!rec) return false;
+    if (!rec.expiresAt) return true;
+    return DB.nowMs() < new Date(rec.expiresAt).getTime();
   }
 
   async function loadBloggerLibraryFeed(force = false, onDone = null) {
@@ -5146,13 +5155,15 @@
 
     openModal(`
       <div class="card-header">
-        <h3 class="card-title">💎 Beli Akses Buku Perpustakaan</h3>
+        <h3 class="card-title">${book.rentDays > 0 ? `💎 Sewa Buku (${book.rentDays} Hari)` : "💎 Beli Akses Buku Perpustakaan"}</h3>
         <button type="button" class="btn btn-xs btn-outline" id="bp-close">✕</button>
       </div>
       <div style="background:linear-gradient(135deg,#FFFBEB,#FEF3C7);border:1.5px solid #F59E0B;border-radius:12px;padding:10px 12px;margin-bottom:10px;text-align:center;">
         <div style="font-weight:800;font-size:13px;color:#92400E;">📚 ${esc(book.title)}</div>
         <div style="font-size:22px;font-weight:900;color:#B45309;margin:3px 0;">${formatRupiah(totalPay)}</div>
-        <div style="font-size:11px;color:#78350F;">Harga ${formatRupiah(book.price)} + Kode Unik <b>${uniqueCode}</b> (akses penuh selamanya!)</div>
+        <div style="font-size:11px;color:#78350F;">
+          ${book.rentDays > 0 ? `Sewa ${book.rentDays} Hari: ${formatRupiah(book.price)}` : `Harga: ${formatRupiah(book.price)} (selamanya)`} + Kode Unik <b>${uniqueCode}</b>
+        </div>
         <button type="button" class="btn btn-xs btn-warning" id="bp-copy-tot" style="margin-top:6px;">📋 Salin Nominal (${totalPay})</button>
       </div>
       ${hasBank ? `<div style="background:#EFF6FF;padding:8px 10px;border-radius:9px;margin-bottom:6px;font-size:12px;display:flex;justify-content:space-between;align-items:center;"><div>🏦 <b>${esc(cfg.bankName || "BCA")}:</b> ${esc(cfg.bankAccountNumber)} (${esc(holderName)})</div><button type="button" class="btn btn-xs btn-primary" data-bp-cp="${esc(cfg.bankAccountNumber)}">Salin</button></div>` : ""}
@@ -5297,10 +5308,14 @@
             : `<div style="width:140px;height:185px;margin:0 auto;border-radius:12px;background:linear-gradient(135deg,#1E3A8A,#2563EB);color:#fff;display:flex;align-items:center;justify-content:center;padding:10px;font-weight:800;">📚 ${esc(book.title)}</div>`}
           <h3 style="margin:10px 0 4px;font-size:16px;">${esc(book.title)}</h3>
           <div style="font-size:12px;color:var(--text-muted);">${esc(book.author)} · ${esc(book.category)}</div>
-          <div style="font-size:20px;font-weight:900;color:#B45309;margin:8px 0;">${formatRupiah(book.price)}</div>
+          <div style="font-size:20px;font-weight:900;color:#B45309;margin:8px 0;">
+            ${formatRupiah(book.price)}${book.rentDays > 0 ? ` <span style="font-size:12px;color:#78350F;">/ Sewa ${book.rentDays} Hari</span>` : ""}
+          </div>
         </div>
         ${book.synopsis ? `<div style="font-size:12.5px;color:#334155;background:#F8FAFC;padding:10px;border-radius:10px;margin-bottom:12px;">${esc(book.synopsis)}</div>` : ""}
-        <button type="button" class="btn btn-warning btn-block" id="bk-buy-btn">💳 Beli &amp; Buka Buku Ini (${formatRupiah(book.price)})</button>
+        <button type="button" class="btn btn-warning btn-block" id="bk-buy-btn">
+          ${book.rentDays > 0 ? `💳 Sewa Buku Ini (${formatRupiah(book.price)} · ${book.rentDays} Hari)` : `💳 Beli & Buka Buku Ini (${formatRupiah(book.price)})`}
+        </button>
       `);
       document.getElementById("bk-close").onclick = closeModal;
       document.getElementById("bk-buy-btn").onclick = () => openBookPurchaseModal(book);
@@ -5381,11 +5396,12 @@
         <div class="lib-grid">
           ${filtered.map((b) => {
             const unlocked = isBookUnlockedForCurrentUser(b);
+            const rec = getBookUnlockRecord(b);
             const badgeHtml = !b.isPaid
               ? `<span class="book-price-badge free">GRATIS</span>`
               : (unlocked
-                ? `<span class="book-price-badge owned">✓ TERBUKA</span>`
-                : `<span class="book-price-badge paid">🔒 ${formatRupiah(b.price)}</span>`);
+                ? `<span class="book-price-badge owned">${rec && rec.expiresAt ? "✓ " + esc(formatProRemaining(rec.expiresAt)) : "✓ TERBUKA"}</span>`
+                : `<span class="book-price-badge paid">🔒 ${formatRupiah(b.price)}${b.rentDays > 0 ? `/${b.rentDays}hr` : ""}</span>`);
             return `
               <div class="book-card" data-open-book="${esc(b.id)}">
                 <div class="book-cover-wrap">
@@ -6006,7 +6022,7 @@
                     </div>
                     <div style="flex:1;min-width:0;">
                       <div style="display:flex;gap:4px;flex-wrap:wrap;margin-bottom:3px;">
-                        <span class="pill ${b.isPaid ? "pill-amber" : "pill-green"}">${b.isPaid ? "💎 Berbayar · " + formatRupiah(b.price) : "🆓 Gratis"}</span>
+                        <span class="pill ${b.isPaid ? "pill-amber" : "pill-green"}">${b.isPaid ? `💎 ${formatRupiah(b.price)}${b.rentDays > 0 ? ` / Sewa ${b.rentDays} Hr` : " (Selamanya)"}` : "🆓 Gratis"}</span>
                         <span class="pill pill-blue">${b.source === "blogger" ? "Blogger" : "Manual"}</span>
                       </div>
                       <div style="font-weight:800;font-size:13px;">${esc(b.title)}</div>
@@ -6131,10 +6147,17 @@
                     <input type="checkbox" id="lp-paid" ${bk.isPaid ? "checked" : ""} /> 💎 Jadikan Buku Berbayar (Hilangkan centang = GRATIS)
                   </label>
                 </div>
-                <div class="form-group">
-                  <label class="form-label">Harga Buku (Rp)</label>
-                  <input type="number" class="form-control" id="lp-price" value="${bk.price || 15000}" min="0" step="1000" />
+                <div class="form-row">
+                  <div class="form-group">
+                    <label class="form-label">Harga Buku / Sewa (Rp)</label>
+                    <input type="number" class="form-control" id="lp-price" value="${bk.price || 5000}" min="0" step="1000" />
+                  </div>
+                  <div class="form-group">
+                    <label class="form-label">Masa Sewa (Hari · 0 = Selamanya)</label>
+                    <input type="number" class="form-control" id="lp-rent" value="${bk.rentDays || 0}" min="0" max="9999" />
+                  </div>
                 </div>
+                <div style="font-size:11px;color:var(--text-muted);margin:-4px 0 10px;">Contoh: isi Harga <b>5000</b> &amp; Masa Sewa <b>2</b> untuk sewa Rp 5.000 / 2 Hari. Isi 0 jika sekali beli selamanya.</div>
                 <button type="submit" class="btn btn-warning btn-block">💾 Terapkan Status Buku</button>
               </form>
             `);
@@ -6142,16 +6165,17 @@
             document.getElementById("lp-form").onsubmit = async (ev) => {
               ev.preventDefault();
               const isPaid = document.getElementById("lp-paid").checked;
-              const price = isPaid ? Math.max(1000, Number(document.getElementById("lp-price").value) || 15000) : 0;
+              const price = isPaid ? Math.max(1000, Number(document.getElementById("lp-price").value) || 5000) : 0;
+              const rentDays = isPaid ? (parseInt(document.getElementById("lp-rent").value, 10) || 0) : 0;
               const curOv = { ...(lCfg.paidOverrides || {}) };
-              curOv[bk.id] = { isPaid, price };
+              curOv[bk.id] = { isPaid, price, rentDays };
               const saved = await DB.saveLibraryConfig({ paidOverrides: curOv });
               state.libraryConfig = saved;
               if (bk.source === "manual") {
-                await DB.updateDoc("library_books", bk.id, { isPaid, price });
+                await DB.updateDoc("library_books", bk.id, { isPaid, price, rentDays });
               }
               closeModal();
-              showToast(`Buku "${bk.title}" diatur menjadi ${isPaid ? "Berbayar " + formatRupiah(price) : "GRATIS"}!`, "success");
+              showToast(`Buku "${bk.title}" diatur menjadi ${isPaid ? (rentDays > 0 ? `Sewa ${formatRupiah(price)} / ${rentDays} Hari` : `Berbayar ${formatRupiah(price)}`) : "GRATIS"}!`, "success");
               renderDeveloperShell();
             };
           };
@@ -6184,8 +6208,8 @@
             document.getElementById("lu-close").onclick = closeModal;
             modalSheet.querySelectorAll("[data-lu-add]").forEach((btn) => {
               btn.onclick = async () => {
-                await DB.unlockBookForUser(btn.dataset.luAdd, bk.id, bk.title);
-                showToast("Akses buku berhasil dibuka untuk pengguna!", "success");
+                await DB.unlockBookForUser(btn.dataset.luAdd, bk.id, bk.title, bk.rentDays || 0);
+                showToast(`Akses buku dibuka${bk.rentDays > 0 ? ` (${bk.rentDays} hari)` : ""}!`, "success");
                 closeModal();
               };
             });
