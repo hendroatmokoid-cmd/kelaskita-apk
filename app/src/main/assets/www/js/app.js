@@ -55,8 +55,9 @@
     libraryUnlocks: [],
     libFilter: "all", // "all" | "free" | "paid"
     libSearch: "",
+    readingBook: null,
     readerTheme: "light", // "light" | "sepia" | "dark"
-    readerFontSize: 14,
+    readerFontSize: 15,
     classes: [],
     // AI Studio Guru Pro
     aiTab: "chat",
@@ -2205,12 +2206,13 @@
     `;
 
     const libBtnG = document.getElementById("btn-guru-lib");
-    if (libBtnG) libBtnG.onclick = () => { state.tab = "library"; renderGuruShell(); };
+    if (libBtnG) libBtnG.onclick = () => { state.readingBook = null; state.tab = "library"; renderGuruShell(); };
     const proBtn = document.getElementById("btn-guru-ai-pro");
     if (proBtn) proBtn.onclick = () => { state.tab = "ai_pro"; renderGuruShell(); };
     const sLibBtn = document.getElementById("btn-siswa-lib");
     if (sLibBtn) sLibBtn.onclick = () => {
       if (state.examStarted && state.takingQuizId) { showToast("Selesaikan soal dulu sebelum membuka Perpustakaan!", "error"); return; }
+      state.readingBook = null;
       state.tab = "library";
       renderSiswaShell();
     };
@@ -4144,6 +4146,7 @@
     const sLibBtn = document.getElementById("btn-siswa-lib");
     if (sLibBtn) sLibBtn.onclick = () => {
       if (state.examStarted && state.takingQuizId) { showToast("Selesaikan soal dulu sebelum membuka Perpustakaan!", "error"); return; }
+      state.readingBook = null;
       state.tab = "library";
       renderSiswaShell();
     };
@@ -5216,7 +5219,71 @@
     };
   }
 
-  function openBookDetailOrReaderModal(book) {
+  function renderBookReaderPage(container, book, onBack) {
+    if (!book) return;
+    container.innerHTML = `
+      <div class="book-reader-full">
+        <div class="book-reader-topbar">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <button type="button" class="btn btn-xs btn-outline" id="br-back">← Rak Buku</button>
+            <div style="flex:1;min-width:0;text-align:center;">
+              <div style="font-weight:900;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#0F172A;">${esc(book.title)}</div>
+              <div style="font-size:10.5px;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(book.author)} · ${esc(book.category)}</div>
+            </div>
+            <div style="display:flex;gap:3px;flex-shrink:0;">
+              <button type="button" class="btn btn-xs btn-soft" id="br-font-dn" style="padding:4px 7px;">A-</button>
+              <button type="button" class="btn btn-xs btn-soft" id="br-font-up" style="padding:4px 7px;">A+</button>
+            </div>
+          </div>
+          <div style="display:flex;gap:5px;align-items:center;justify-content:space-between;flex-wrap:wrap;">
+            <div style="display:flex;gap:4px;">
+              <button type="button" class="btn btn-xs ${state.readerTheme === "light" ? "btn-primary" : "btn-outline"}" data-rt="light">☀️ Terang</button>
+              <button type="button" class="btn btn-xs ${state.readerTheme === "sepia" ? "btn-warning" : "btn-outline"}" data-rt="sepia">📜 Sepia</button>
+              <button type="button" class="btn btn-xs ${state.readerTheme === "dark" ? "btn-primary" : "btn-outline"}" data-rt="dark">🌙 Gelap</button>
+            </div>
+            ${book.pdfUrl ? `<button type="button" class="btn btn-xs btn-success" id="br-open-pdf">📄 Buka PDF ↗</button>` : ""}
+          </div>
+        </div>
+
+        <div class="book-reader-page theme-${state.readerTheme}" style="font-size:${state.readerFontSize}px;">
+          ${book.contentHtml || `<p>${esc(book.synopsis || "Silakan buka tautan PDF di atas untuk membaca buku ini.")}</p>`}
+        </div>
+      </div>
+    `;
+
+    // Scroll ke paling atas saat membuka buku
+    const mainWrap = container.closest(".main-content") || container;
+    if (mainWrap) mainWrap.scrollTop = 0;
+
+    document.getElementById("br-back").onclick = () => {
+      state.readingBook = null;
+      if (typeof onBack === "function") onBack();
+      else render();
+    };
+    container.querySelectorAll("[data-rt]").forEach((b) => {
+      b.onclick = () => { state.readerTheme = b.dataset.rt; renderBookReaderPage(container, book, onBack); };
+    });
+    document.getElementById("br-font-dn").onclick = () => {
+      state.readerFontSize = Math.max(12, state.readerFontSize - 2);
+      renderBookReaderPage(container, book, onBack);
+    };
+    document.getElementById("br-font-up").onclick = () => {
+      state.readerFontSize = Math.min(22, state.readerFontSize + 2);
+      renderBookReaderPage(container, book, onBack);
+    };
+    const pdfBtn = document.getElementById("br-open-pdf");
+    if (pdfBtn && book.pdfUrl) {
+      pdfBtn.onclick = () => {
+        if (window.AndroidBridge && typeof window.AndroidBridge.openExternalUrl === "function") {
+          window.AndroidBridge.openExternalUrl(book.pdfUrl);
+        } else {
+          window.open(book.pdfUrl, "_blank");
+        }
+      };
+    }
+  }
+
+  function openBookDetailOrReaderModal(book, containerForFullPage = null, onBackFromReader = null) {
     const unlocked = isBookUnlockedForCurrentUser(book);
     if (!unlocked) {
       openModal(`
@@ -5240,64 +5307,21 @@
       return;
     }
 
-    // BUKA E-BOOK READER LENGKAP (DENGAN MODE TERANG/SEPIA/GELAP & UKURAN HURUF)
-    const renderReader = () => {
-      openModal(`
-        <div class="card-header" style="margin-bottom:8px;">
-          <div style="min-width:0;flex:1;">
-            <h3 class="card-title" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">📖 ${esc(book.title)}</h3>
-            <div style="font-size:11px;color:var(--text-muted);">${esc(book.author)} · ${esc(book.category)}</div>
-          </div>
-          <button type="button" class="btn btn-xs btn-outline" id="br-close">✕</button>
-        </div>
-
-        <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;justify-content:space-between;margin-bottom:10px;">
-          <div style="display:flex;gap:4px;">
-            <button type="button" class="btn btn-xs ${state.readerTheme === "light" ? "btn-primary" : "btn-outline"}" data-rt="light">☀️ Terang</button>
-            <button type="button" class="btn btn-xs ${state.readerTheme === "sepia" ? "btn-warning" : "btn-outline"}" data-rt="sepia">📜 Sepia</button>
-            <button type="button" class="btn btn-xs ${state.readerTheme === "dark" ? "btn-primary" : "btn-outline"}" data-rt="dark">🌙 Gelap</button>
-          </div>
-          <div style="display:flex;gap:4px;">
-            <button type="button" class="btn btn-xs btn-soft" id="br-font-dn">A-</button>
-            <button type="button" class="btn btn-xs btn-soft" id="br-font-up">A+</button>
-          </div>
-        </div>
-
-        ${book.pdfUrl ? `
-          <div class="alert-box alert-info" style="font-size:12px;display:flex;align-items:center;justify-content:space-between;gap:8px;">
-            <span>📄 Buku ini memiliki dokumen PDF lengkap.</span>
-            <button type="button" class="btn btn-xs btn-primary" id="br-open-pdf">Buka PDF ↗</button>
-          </div>
-        ` : ""}
-
-        <div class="book-reader-page theme-${state.readerTheme}" style="font-size:${state.readerFontSize}px;">
-          ${book.coverUrl && !(book.contentHtml || "").includes(book.coverUrl) ? `<img src="${esc(book.coverUrl)}" alt="Sampul Buku" style="max-height:260px;object-fit:contain;" />` : ""}
-          ${book.contentHtml || `<p>${esc(book.synopsis || "Silakan buka tautan PDF di atas untuk membaca buku ini.")}</p>`}
-        </div>
-      `);
-
-      document.getElementById("br-close").onclick = closeModal;
-      modalSheet.querySelectorAll("[data-rt]").forEach((b) => {
-        b.onclick = () => { state.readerTheme = b.dataset.rt; renderReader(); };
-      });
-      document.getElementById("br-font-dn").onclick = () => { state.readerFontSize = Math.max(12, state.readerFontSize - 2); renderReader(); };
-      document.getElementById("br-font-up").onclick = () => { state.readerFontSize = Math.min(22, state.readerFontSize + 2); renderReader(); };
-      const pdfBtn = document.getElementById("br-open-pdf");
-      if (pdfBtn && book.pdfUrl) {
-        pdfBtn.onclick = () => {
-          if (window.AndroidBridge && typeof window.AndroidBridge.openExternalUrl === "function") {
-            window.AndroidBridge.openExternalUrl(book.pdfUrl);
-          } else {
-            window.open(book.pdfUrl, "_blank");
-          }
-        };
-      }
-    };
-    renderReader();
+    // ARAHKAN KE HALAMAN KHUSUS PENUH UNTUK MEMBACA BUKU (PAS LAYAR HP, BUKAN POP-UP!)
+    state.readingBook = book;
+    if (containerForFullPage) {
+      renderBookReaderPage(containerForFullPage, book, onBackFromReader);
+    } else {
+      render();
+    }
   }
 
   function renderLibraryView(container) {
-    const cfg = state.libraryConfig || { enabled: true, title: "Perpustakaan Digital KelasKita MTs", bloggerUrl: "" };
+    if (state.readingBook) {
+      renderBookReaderPage(container, state.readingBook, () => renderLibraryView(container));
+      return;
+    }
+    const cfg = state.libraryConfig || { enabled: true, title: "Perpustakaan Digital MTs Kemasan", bloggerUrl: "https://perpusmtskemasan.blogspot.com" };
 
     // Tarik otomatis dari Blogger Feed jika URL terpasang dan belum dimuat
     if (cfg.bloggerUrl && state.bloggerBooksLoadedUrl !== cfg.bloggerUrl && !state.bloggerLoading) {
@@ -5405,7 +5429,7 @@
     container.querySelectorAll("[data-open-book]").forEach((card) => {
       card.onclick = () => {
         const book = allBooks.find((x) => x.id === card.dataset.openBook);
-        if (book) openBookDetailOrReaderModal(book);
+        if (book) openBookDetailOrReaderModal(book, container, () => renderLibraryView(container));
       };
     });
   }
@@ -5935,7 +5959,7 @@
 
       // ===== SUB-TAB 1: KELOLA PERPUSTAKAAN (BLOGGER FEED + BUKU MANUAL + GRATIS/BERBAYAR) =====
       if (dSub === "library") {
-        const lCfg = state.libraryConfig || { enabled: true, title: "Perpustakaan Digital KelasKita MTs", bloggerUrl: "", paidOverrides: {} };
+        const lCfg = state.libraryConfig || { enabled: true, title: "Perpustakaan Digital MTs Kemasan", bloggerUrl: "https://perpusmtskemasan.blogspot.com", paidOverrides: {} };
         if (lCfg.bloggerUrl && state.bloggerBooksLoadedUrl !== lCfg.bloggerUrl && !state.bloggerLoading) {
           loadBloggerLibraryFeed(false, () => { if (state.devTab === "data" && state.devDataSubTab === "library") renderDeveloperShell(); });
         }
@@ -6080,7 +6104,10 @@
 
         document.getElementById("btn-dev-add-book").onclick = () => openManualBookModal(null);
         dBody.querySelectorAll("[data-lib-read]").forEach((b) => {
-          b.onclick = () => { const bk = allBooks.find((x) => x.id === b.dataset.libRead); if (bk) openBookDetailOrReaderModal(bk); };
+          b.onclick = () => {
+            const bk = allBooks.find((x) => x.id === b.dataset.libRead);
+            if (bk) openBookDetailOrReaderModal(bk, container, () => renderDeveloperShell());
+          };
         });
         dBody.querySelectorAll("[data-lib-edit]").forEach((b) => {
           b.onclick = () => { const bk = state.manualLibraryBooks.find((x) => x.id === b.dataset.libEdit); if (bk) openManualBookModal(bk); };
