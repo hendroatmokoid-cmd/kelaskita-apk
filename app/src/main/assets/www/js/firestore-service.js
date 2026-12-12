@@ -659,20 +659,26 @@
                 if (imgMatch) coverUrl = imgMatch[1];
               }
 
-              // Deteksi otomatis label Blogger: "Berbayar" / "Premium" & "Rp15000" / "Harga:15000"
-              let isPaid = categories.some((t) => /^(berbayar|premium|paid|pro)$/i.test(t.trim()));
+              // Deteksi otomatis label Blogger: "Berbayar" / "Premium", "Rp5000", & masa sewa "Sewa2Hari" / "2Hari"
+              let isPaid = categories.some((t) => /^(berbayar|premium|paid|pro|sewa)$/i.test(t.trim()));
               let price = isPaid ? 15000 : 0;
+              let rentDays = 0; // 0 = selamanya, >0 = masa sewa harian (misal 2 hari)
               categories.forEach((t) => {
-                const m = t.trim().match(/^(?:rp|harga[:\s]?)\s*(\d[\d.]*)$/i);
+                const cleanT = t.trim();
+                const m = cleanT.match(/^(?:rp|harga[:\s]?)\s*(\d[\d.]*)$/i);
                 if (m) {
                   price = parseInt(m[1].replace(/\./g, ""), 10) || 15000;
                   isPaid = price > 0;
+                }
+                const r = cleanT.match(/^(?:sewa[:\s]?)?(\d+)\s*hari$/i);
+                if (r) {
+                  rentDays = parseInt(r[1], 10) || 0;
                 }
               });
 
               const plainText = contentHtml.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
               const synopsis = plainText.slice(0, 150) + (plainText.length > 150 ? "..." : "");
-              const displayCats = categories.filter((t) => !/^(gratis|free|berbayar|premium|paid|pro|rp\d.*|harga[:\s]?\d.*)$/i.test(t.trim()));
+              const displayCats = categories.filter((t) => !/^(gratis|free|berbayar|premium|paid|pro|sewa|rp\d.*|harga[:\s]?\d.*|(?:sewa[:\s]?)?\d+\s*hari)$/i.test(t.trim()));
 
               return {
                 id,
@@ -687,6 +693,7 @@
                 pdfUrl: "",
                 isPaid,
                 price,
+                rentDays,
                 publishedAt
               };
             });
@@ -720,6 +727,7 @@
         pdfUrl: (bookData.pdfUrl || "").trim(),
         isPaid: !!bookData.isPaid,
         price: bookData.isPaid ? Math.max(1000, Number(bookData.price) || 15000) : 0,
+        rentDays: bookData.isPaid ? (parseInt(bookData.rentDays, 10) || 0) : 0,
         publishedAt: bookData.publishedAt || this.nowISO(),
         updatedAt: this.nowISO()
       });
@@ -738,6 +746,7 @@
         type: "book_purchase",
         bookId: book.id,
         bookTitle: book.title,
+        rentDays: parseInt(book.rentDays, 10) || 0,
         guruId: user.id, // field user pembayar (bisa guru atau siswa)
         userId: user.id,
         userRole: user.role,
@@ -769,20 +778,28 @@
       return doc;
     }
 
-    async unlockBookForUser(userId, bookId, bookTitle = "") {
+    async unlockBookForUser(userId, bookId, bookTitle = "", rentDays = 0) {
       const uid = `${userId}__${bookId}`;
+      const nowMs = this.nowMs();
+      const days = parseInt(rentDays, 10) || 0;
+      const isRental = days > 0 && days !== 9999;
+      const expiresAt = isRental ? new Date(nowMs + days * 86400 * 1000).toISOString() : null;
       await this.setDoc("library_unlocks", uid, {
         userId,
         bookId,
         bookTitle,
-        unlockedAt: this.nowISO()
+        rentDays: isRental ? days : 0,
+        unlockedAt: new Date(nowMs).toISOString(),
+        expiresAt
       });
       await this.sendClassNotification({
         targetClass: null,
         targetUserId: userId,
         type: "pro_status",
         title: `📚 Buku "${bookTitle || "Perpustakaan"}" Sudah Terbuka!`,
-        body: `Selamat! Akses penuh buku "${bookTitle}" di Perpustakaan KelasKita telah diaktifkan. Selamat membaca!`,
+        body: isRental
+          ? `Selamat! Sewa buku "${bookTitle}" aktif selama ${days} hari (berlaku s/d ${new Date(expiresAt).toLocaleDateString("id-ID")}). Selamat membaca!`
+          : `Selamat! Akses penuh buku "${bookTitle}" di Perpustakaan KelasKita telah diaktifkan. Selamat membaca!`,
         refId: bookId,
         senderName: "Perpustakaan KelasKita"
       });
@@ -916,10 +933,10 @@
       const pay = await this.getById("payments", paymentId);
       if (!pay) throw new Error("Data pembayaran tidak ditemukan.");
 
-      // Jika transaksi pembelian Buku Perpustakaan Berbayar -> langsung buka akses buku!
+      // Jika transaksi pembelian / sewa Buku Perpustakaan Berbayar -> langsung buka akses buku!
       if (pay.type === "book_purchase" && pay.bookId) {
         const targetUid = pay.userId || pay.guruId;
-        await this.unlockBookForUser(targetUid, pay.bookId, pay.bookTitle || pay.itemName || "");
+        await this.unlockBookForUser(targetUid, pay.bookId, pay.bookTitle || pay.itemName || "", pay.rentDays || 0);
         await this.updateDoc("payments", paymentId, {
           status: "PAID",
           activated: true,
