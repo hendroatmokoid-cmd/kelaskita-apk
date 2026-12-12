@@ -1914,3 +1914,110 @@ textarea.form-control { resize: vertical; min-height: 70px; }
   padding: 9px 10px;
   margin-bottom: 10px;
 }
+
+/* ================= PERPUSTAKAAN DIGITAL & BOOK READER ================= */
+.lib-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 11px;
+  margin-top: 8px;
+}
+.book-card {
+  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06);
+  cursor: pointer;
+  transition: transform 0.15s, box-shadow 0.15s;
+}
+.book-card:active { transform: scale(0.98); }
+.book-cover-wrap {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 3 / 4;
+  background: linear-gradient(135deg, #1E3A8A, #3B82F6);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+}
+.book-cover-wrap img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.book-cover-placeholder {
+  padding: 12px;
+  text-align: center;
+  font-weight: 800;
+  font-size: 13px;
+  line-height: 1.35;
+}
+.book-price-badge {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  padding: 3px 8px;
+  border-radius: 99px;
+  font-size: 10px;
+  font-weight: 900;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.25);
+}
+.book-price-badge.free { background: #10B981; color: #fff; }
+.book-price-badge.paid { background: linear-gradient(135deg, #F59E0B, #D97706); color: #fff; }
+.book-price-badge.owned { background: #2563EB; color: #fff; }
+.book-info {
+  padding: 9px 10px;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.book-title {
+  font-weight: 800;
+  font-size: 12.5px;
+  line-height: 1.3;
+  color: #0F172A;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.book-meta {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.book-reader-page {
+  border-radius: 14px;
+  padding: 16px 14px;
+  line-height: 1.75;
+  word-break: break-word;
+  transition: background 0.2s, color 0.2s;
+}
+.book-reader-page.theme-light { background: #FFFFFF; color: #0F172A; border: 1px solid #E2E8F0; }
+.book-reader-page.theme-sepia { background: #FBF5E6; color: #3D2B1F; border: 1px solid #E5D5B5; }
+.book-reader-page.theme-dark { background: #1E293B; color: #F1F5F9; border: 1px solid #334155; }
+.book-reader-page img {
+  max-width: 100% !important;
+  height: auto !important;
+  border-radius: 10px;
+  margin: 10px auto;
+  display: block;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.12);
+}
+.subj-card-actions {
+  display: flex;
+  gap: 4px;
+  justify-content: center;
+  margin-top: 6px;
+  padding-top: 5px;
+  border-top: 1px dashed #E2E8F0;
+}
