@@ -7161,12 +7161,21 @@
           </div>
         </div>
 
-        <div class="card" style="border:2px solid #EF4444;background:#FEF2F2;">
-          <h4 class="card-title" style="color:#991B1B;margin-bottom:6px;">⚠️ Zona Bahaya: Reset Pabrik (Hapus Semua Data)</h4>
-          <p style="font-size:12px;color:#7F1D1D;margin-top:0;">
-            Menghapus <b>seluruh data operasional Firestore</b> (semua akun Guru &amp; Siswa, daftar NISP/NISN, materi, soal, nilai, log, notifikasi, riwayat bayar, &amp; stok API Key) dan mengembalikan 16 mata pelajaran standar MTs. Akun Developer tetap aktif.
+        <div class="card" style="border:2px solid #F59E0B;background:#FFFBEB;">
+          <h4 class="card-title" style="color:#92400E;margin-bottom:6px;">🧹 Bersihkan Data Pembelajaran (Akun Guru &amp; Siswa AMAN)</h4>
+          <p style="font-size:12px;color:#78350F;margin-top:0;">
+            Hanya menghapus seluruh <b>Materi, Soal, Penilaian, Data Pelanggaran, Log Baca, &amp; Notifikasi</b>.<br/>
+            ✅ <b>TIDAK MENGHAPUS</b> akun Guru &amp; Siswa, status PRO, Stok API Key, Mapel, Kop Sekolah, maupun Perpustakaan!
           </p>
-          <button type="button" class="btn btn-danger btn-block" id="btn-dev-factory-reset">🧨 Reset Pabrik Sekarang</button>
+          <button type="button" class="btn btn-warning btn-block" id="btn-dev-clear-learning">🧹 Bersihkan Materi, Soal, Nilai &amp; Notif</button>
+        </div>
+
+        <div class="card" style="border:2px solid #EF4444;background:#FEF2F2;">
+          <h4 class="card-title" style="color:#991B1B;margin-bottom:6px;">⚠️ Zona Bahaya: Reset Pabrik Total (Hapus Termasuk Akun)</h4>
+          <p style="font-size:12px;color:#7F1D1D;margin-top:0;">
+            Menghapus <b>SEMUA data termasuk seluruh akun Guru &amp; Siswa</b>, daftar NISP/NISN, materi, soal, nilai, notifikasi, pembayaran, &amp; stok API Key. Jangan dipakai jika akun Guru &amp; Siswa sudah resmi digunakan!
+          </p>
+          <button type="button" class="btn btn-danger btn-block" id="btn-dev-factory-reset">🧨 Reset Pabrik Total</button>
         </div>
       `;
 
@@ -7207,6 +7216,50 @@
         showToast("Beralih ke Mode Lokal...", "success");
         setTimeout(() => window.location.reload(), 600);
       };
+
+      const clBtn = document.getElementById("btn-dev-clear-learning");
+      if (clBtn) {
+        clBtn.onclick = () => {
+          openModal(`
+            <div class="card-header">
+              <h3 class="card-title" style="color:#B45309;">🧹 Bersihkan Data Pembelajaran</h3>
+              <button type="button" class="btn btn-xs btn-outline" id="cl-close">✕</button>
+            </div>
+            <div class="alert-box alert-warning" style="font-size:12.5px;">
+              Tindakan ini akan menghapus seluruh <b>Materi, Soal, Penilaian, Pelanggaran Anti-Curang, Log Baca, &amp; Notifikasi</b>.<br/><br/>
+              ✅ <b>Semua akun Guru, Siswa, status PRO, Stok API Key, Mapel &amp; Perpustakaan TETAP AMAN!</b>
+            </div>
+            <form id="cl-confirm-form">
+              <div class="form-group">
+                <label class="form-label">Ketik kata <b>BERSIHKAN</b> (huruf besar semua) untuk melanjutkan:</label>
+                <input type="text" class="form-control" id="cl-code-inp" placeholder="Ketik BERSIHKAN" autocomplete="off" required />
+              </div>
+              <button type="submit" class="btn btn-warning btn-block" id="cl-exec-btn">🧹 Ya, Bersihkan Data Pembelajaran</button>
+            </form>
+          `);
+          document.getElementById("cl-close").onclick = closeModal;
+          document.getElementById("cl-confirm-form").onsubmit = async (ev) => {
+            ev.preventDefault();
+            if ((document.getElementById("cl-code-inp").value || "").trim() !== "BERSIHKAN") {
+              showToast("Ketik persis kata BERSIHKAN (huruf besar) untuk konfirmasi!", "error");
+              return;
+            }
+            const btn = document.getElementById("cl-exec-btn");
+            btn.disabled = true;
+            btn.textContent = "⏳ Membersihkan data pembelajaran...";
+            try {
+              const res = await DB.clearLearningDataOnly();
+              closeModal();
+              showToast(`Selesai! ${res.deletedTotal} data materi/soal/nilai/notif dibersihkan. Akun Guru & Siswa tetap aman!`, "success");
+              renderDeveloperShell();
+            } catch (err) {
+              showToast("Gagal membersihkan data: " + (err.message || err), "error");
+              btn.disabled = false;
+              btn.textContent = "🧹 Ya, Bersihkan Data Pembelajaran";
+            }
+          };
+        };
+      }
 
       const frBtn = document.getElementById("btn-dev-factory-reset");
       if (frBtn) {
@@ -7259,6 +7312,7 @@
   // ================= LIVE COUNTDOWN & DEADLINE TICKER =================
 
   function startRealtimeTicker() {
+    let lastEnforceAt = 0;
     setInterval(async () => {
       // Update elemen countdown tanpa me-render ulang seluruh halaman
       document.querySelectorAll("[data-countdown]").forEach((el) => {
@@ -7273,7 +7327,11 @@
         }
       });
 
-      // Jalankan pengecek deadline & masa aktif Guru PRO memakai data memori (0 extra Firestore read!)
+      // Jalankan pengecek deadline & masa aktif Guru PRO cukup tiap 30 detik sekali (anti-spam & hemat Spark!)
+      const now = Date.now();
+      if (now - lastEnforceAt < 30000) return;
+      lastEnforceAt = now;
+
       if (state.user && state.quizzes.length) {
         await DB.enforceQuizDeadlines(state.quizzes, state.users, state.quizSubmissions);
       }
