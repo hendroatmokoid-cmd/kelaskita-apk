@@ -864,7 +864,7 @@
                 guruHp: state.user.noHp || "085725157969",
                 plan: plan,
                 amountOverride: planMeta.amount,
-                method: "QRIS"
+                method: "QRIS2"
               })
             });
             const json = await res.json();
@@ -6965,7 +6965,7 @@
                 bookTitle: book.title || "Buku Digital Media Kemasan",
                 amount: Math.max(1000, Number(book.price) || 5000),
                 rentalDays: book.rentDays > 0 ? book.rentDays : 365,
-                method: "QRIS",
+                method: "QRIS2",
                 customerName: state.user.namaLengkap || "Pembaca Media Kemasan",
                 customerEmail: `pembaca.${cleanSlug}@mediakemasan.web.id`,
                 customerPhone: String(state.user.noHp || "085725157969").replace(/[^0-9]/g, "") || "085725157969",

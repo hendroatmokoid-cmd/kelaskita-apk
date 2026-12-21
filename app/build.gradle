@@ -1,97 +1,74 @@
-name: Build 3 KelasKita Android APKs (Guru, Siswa, Developer)
+plugins {
+    id 'com.android.application'
+}
 
-on:
-  push:
-    branches: [ main, master ]
-  workflow_dispatch:
+android {
+    namespace 'com.kelaskita.app'
+    compileSdk 34
 
-permissions:
-  contents: write
+    defaultConfig {
+        applicationId "com.kelaskita.app"
+        minSdk 24
+        targetSdk 34
+        versionCode (System.getenv("GITHUB_RUN_NUMBER") ? (100 + System.getenv("GITHUB_RUN_NUMBER").toInteger()) : 100)
+        versionName (System.getenv("APP_VERSION_NAME") ?: "2.4.0")
+    }
 
-jobs:
-  build-apk:
-    runs-on: ubuntu-latest
+    buildFeatures {
+        buildConfig true
+    }
 
-    steps:
-      - name: Checkout Source Code
-        uses: actions/checkout@v4
+    flavorDimensions += "role"
+    productFlavors {
+        guru {
+            dimension "role"
+            applicationId "com.kelaskita.guru"
+            resValue "string", "app_name", "KelasKita Guru"
+            buildConfigField "String", "APP_ROLE", '"guru"'
+        }
+        siswa {
+            dimension "role"
+            applicationId "com.kelaskita.siswa"
+            resValue "string", "app_name", "KelasKita Siswa"
+            buildConfigField "String", "APP_ROLE", '"siswa"'
+        }
+        developer {
+            dimension "role"
+            applicationId "com.kelaskita.developer"
+            resValue "string", "app_name", "KelasKita Developer"
+            buildConfigField "String", "APP_ROLE", '"developer"'
+        }
+    }
 
-      - name: Set up Java 17
-        uses: actions/setup-java@v4
-        with:
-          distribution: 'temurin'
-          java-version: '17'
+    signingConfigs {
+        release {
+            storeFile file("../release.jks")
+            storePassword "kelaskitaapk"
+            keyAlias "kelaskitakey"
+            keyPassword "kelaskitaapk"
+        }
+    }
 
-      - name: Set up Gradle 8.7
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.7'
+    buildTypes {
+        release {
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            signingConfig signingConfigs.release
+        }
+        debug {
+            debuggable true
+        }
+    }
 
-      - name: Ensure Permanent Signing Keystore
-        run: |
-          if [ ! -f release.jks ]; then
-            echo "Membuat signing keystore permanen untuk pertama kali..."
-            keytool -genkeypair -v \
-              -keystore release.jks \
-              -storetype PKCS12 \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -alias kelaskitakey \
-              -storepass kelaskitaapk \
-              -keypass kelaskitaapk \
-              -dname "CN=Hendro Atmoko, OU=KelasKita, O=KelasKita, L=Sukoharjo, C=ID"
-            git config user.name "github-actions[bot]"
-            git config user.email "github-actions[bot]@users.noreply.github.com"
-            git add release.jks
-            git commit -m "chore: simpan signing keystore permanen untuk auto-update [skip ci]"
-            git push
-          else
-            echo "Menggunakan signing keystore permanen yang sudah tersimpan (release.jks)."
-          fi
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
 
-      - name: Compute Automatic Version Name
-        id: ver
-        run: |
-          AUTO_VER="2.4.${GITHUB_RUN_NUMBER}"
-          echo "version=${AUTO_VER}" >> "$GITHUB_OUTPUT"
-          echo "Auto-version untuk build ini: v${AUTO_VER}"
-          # Sinkronkan APP_INFO.version di app.js agar persis sama dengan tag Release GitHub
-          sed -i "s/version: \"[0-9]\+\.[0-9]\+\.[0-9]\+\"/version: \"${AUTO_VER}\"/" app/src/main/assets/www/js/app.js
-
-      - name: Build 3 Signed Release APKs (Guru, Siswa, Developer)
-        env:
-          APP_VERSION_NAME: ${{ steps.ver.outputs.version }}
-        run: gradle assembleGuruRelease assembleSiswaRelease assembleDeveloperRelease --no-daemon
-
-      - name: Prepare 3 APK Files
-        run: |
-          cp app/build/outputs/apk/guru/release/app-guru-release.apk KelasKita-Guru.apk
-          cp app/build/outputs/apk/siswa/release/app-siswa-release.apk KelasKita-Siswa.apk
-          cp app/build/outputs/apk/developer/release/app-developer-release.apk KelasKita-Developer.apk
-          ls -lh KelasKita-*.apk
-
-      - name: Upload 3 APK Artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: KelasKita-Suite-APKs
-          path: |
-            KelasKita-Guru.apk
-            KelasKita-Siswa.apk
-            KelasKita-Developer.apk
-          retention-days: 90
-
-      - name: Publish Direct Download Release (Guru, Siswa & Developer APKs)
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: v${{ steps.ver.outputs.version }}
-          name: KelasKita Suite v${{ steps.ver.outputs.version }} (Guru, Siswa & Developer MTs)
-          body: |
-            **KelasKita Suite v${{ steps.ver.outputs.version }} — Rilis Otomatis (Auto-Update Aktif)**
-            1. **`KelasKita-Guru.apk`** — Aplikasi khusus Guru MTs (materi/soal 1 lembar Word, auto-fit tabel layar HP, detail aktivitas, edit prestasi per siswa, pengumuman pop-up, & AI Pro).
-            2. **`KelasKita-Siswa.apk`** — Aplikasi khusus Siswa MTs (materi auto-fit layar HP, game soal anti-curang, prestasi PDF, perpustakaan QRIS Tripay, & pop-up pengumuman).
-            3. **`KelasKita-Developer.apk`** — Aplikasi khusus Developer (auto-update otomatis 1 klik, kontrol penuh aktivitas, prestasi, pengumuman pop-up, & QRIS Tripay — tetap terkunci autentikasi akun Developer).
-          files: |
-            KelasKita-Guru.apk
-            KelasKita-Siswa.apk
-            KelasKita-Developer.apk
+dependencies {
+    implementation platform('org.jetbrains.kotlin:kotlin-bom:1.8.22')
+    implementation 'androidx.appcompat:appcompat:1.7.0'
+    implementation 'androidx.core:core:1.13.1'
+    implementation 'androidx.webkit:webkit:1.11.0'
+}
