@@ -321,7 +321,7 @@
     async getAll(collectionName) {
       if (this.mode === "cloud" && this.db) {
         const snap = await this.db.collection(collectionName).get();
-        return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+        return snap.docs.map((d) => ({ ...d.data(), id: d.id }));
       }
       return this._readLocalCollection(collectionName);
     }
@@ -329,7 +329,7 @@
     async getById(collectionName, id) {
       if (this.mode === "cloud" && this.db) {
         const doc = await this.db.collection(collectionName).doc(id).get();
-        return doc.exists ? { id: doc.id, ...doc.data() } : null;
+        return doc.exists ? { ...doc.data(), id: doc.id } : null;
       }
       const items = this._readLocalCollection(collectionName);
       return items.find((item) => item.id === id) || null;
@@ -400,7 +400,7 @@
       if (this.mode === "cloud" && this.db) {
         const unsub = this.db.collection(collectionName).onSnapshot(
           (snap) => {
-            const docs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+            const docs = snap.docs.map((d) => ({ ...d.data(), id: d.id }));
             callback(docs);
           },
           () => {}
@@ -424,7 +424,7 @@
       if (this.mode === "cloud" && this.db) {
         const unsub = this.db.collection(collectionName).where(field, "==", value).onSnapshot(
           (snap) => {
-            const docs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+            const docs = snap.docs.map((d) => ({ ...d.data(), id: d.id }));
             callback(docs);
           },
           () => {}
@@ -2048,10 +2048,16 @@
           );
 
           for (const student of classStudents) {
-            if (dismissedIds.has(student.id)) continue;
             const subId = `qsub_${quiz.id}_${student.id}`;
-            if (this._enforcedSubIds.has(subId)) continue;
             const existing = submissions.find((sub) => sub.id === subId);
+            if (dismissedIds.has(student.id)) {
+              // Jika perangkat versi lama (<=2.3.7) sempat membuat ulang late_missed untuk siswa yang sudah dihapus Developer, bersihkan otomatis!
+              if (existing && existing.status === "late_missed") {
+                try { await this.deleteDoc("quiz_submissions", subId); } catch (e) {}
+              }
+              continue;
+            }
+            if (this._enforcedSubIds.has(subId)) continue;
 
             if (!existing || existing.status === "in_progress") {
               this._enforcedSubIds.add(subId);
@@ -2366,22 +2372,30 @@
       } catch (e) {}
     }
 
-    async deleteActivityLog(kind, id) {
+    async deleteActivityLog(kind, id, fallbackMeta = null) {
       const col = kind === "material_log" ? "material_logs" : "quiz_submissions";
       if (col === "quiz_submissions") {
         let existing = null;
         try { existing = await this.getById("quiz_submissions", id); } catch (e) {}
+        const qid = (existing && existing.quizId) || (fallbackMeta && fallbackMeta.quizId) || "";
+        const sid = (existing && existing.studentId) || (fallbackMeta && fallbackMeta.studentId) || "";
         this._enforcedSubIds.add(id);
+        // 1. Catat pengecualian di quizzes/{quizId} TERLEBIH DAHULU sebelum menghapus agar bebas race-condition!
+        if (qid && sid) {
+          await this._markLateEnforcementDismissed(qid, [sid]);
+        }
+        // 2. Hapus permanen dokumen quiz_submissions/{id}
         await this.deleteDoc("quiz_submissions", id);
-        if (existing && existing.quizId && existing.studentId) {
-          await this._markLateEnforcementDismissed(existing.quizId, [existing.studentId]);
+        // 3. Bersihkan notifikasi peringatan terlambat terkait jika ada
+        if (qid && sid) {
           try {
-            await this.deleteDoc("notifications", `warn_${existing.quizId}_${existing.studentId}`);
+            await this.deleteDoc("notifications", `warn_${qid}_${sid}`);
           } catch (e) {}
         }
-        return true;
+        return { deleted: true, quizId: qid, studentId: sid };
       }
-      return this.deleteDoc(col, id);
+      await this.deleteDoc(col, id);
+      return { deleted: true };
     }
 
     // ================= SEED DATA DEMO (MODE LOKAL) =================

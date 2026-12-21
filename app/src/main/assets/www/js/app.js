@@ -1498,6 +1498,21 @@
         releaseNotes: String(data.name || `Pembaruan otomatis tersedia (v${ver})`).trim()
       };
       state.githubReleaseConfig = ghCfg;
+
+      // Jika Developer sedang login dan versi GitHub lebih baru dari app_config/version di Firestore,
+      // sinkronkan otomatis ke Firestore agar HP Guru & Siswa versi lama (<=2.3.7) langsung menerima notif update!
+      if (
+        state.user &&
+        state.user.role === "developer" &&
+        window.KelasKitaUtil &&
+        (!state.appVersionConfig || window.KelasKitaUtil.isNewerVersion(ghCfg.latestVersion, state.appVersionConfig.latestVersion || "0.0.0"))
+      ) {
+        try {
+          const synced = await DB.saveAppVersionConfig(ghCfg);
+          state.appVersionConfig = synced;
+        } catch (e) {}
+      }
+
       if (hasNewUpdate() && !isEditingActive()) {
         render();
       }
@@ -2609,6 +2624,7 @@
     syncAndroidBackgroundSession();
     checkIncomingNotifications();
     syncAnnouncementOverlay();
+    if (user && user.role === "developer") checkGithubLatestRelease();
     DB.enforceQuizDeadlines(state.quizzes, state.users, state.quizSubmissions);
     render();
   }
@@ -3244,6 +3260,22 @@
     });
   }
 
+  function isDismissedLateSubmission(sub) {
+    if (!sub || sub.status !== "late_missed" || !sub.quizId || !sub.studentId) return false;
+    const q = (state.quizzes || []).find((x) => x.id === sub.quizId);
+    if (!q) return false;
+    if (q.skipLateEnforcement) return true;
+    return Array.isArray(q.dismissedLateStudentIds) && q.dismissedLateStudentIds.includes(sub.studentId);
+  }
+
+  function markQuizDismissedInMemory(quizId, studentId) {
+    if (!quizId || !studentId) return;
+    const q = (state.quizzes || []).find((x) => x.id === quizId);
+    if (!q) return;
+    const arr = Array.isArray(q.dismissedLateStudentIds) ? q.dismissedLateStudentIds : [];
+    if (!arr.includes(studentId)) q.dismissedLateStudentIds = [...arr, studentId];
+  }
+
   function buildRecentActivityEvents(matsList = null, quizzesList = null) {
     const filterMatIds = Array.isArray(matsList) ? new Set(matsList.map((m) => m.id)) : null;
     const filterQuizIds = Array.isArray(quizzesList) ? new Set(quizzesList.map((q) => q.id)) : null;
@@ -3264,7 +3296,7 @@
       });
 
     (state.quizSubmissions || [])
-      .filter((s) => !filterQuizIds || filterQuizIds.has(s.quizId))
+      .filter((s) => (!filterQuizIds || filterQuizIds.has(s.quizId)) && !isDismissedLateSubmission(s))
       .forEach((s) => {
         const time = s.submittedAt || s.penalizedAt || s.openedAt;
         if (s.status === "disqualified") {
@@ -3537,7 +3569,8 @@
               `Hapus permanen data aktivitas soal milik "${sub.studentName}" (${sub.quizTitle})? Tindakan ini tidak dapat dibatalkan.`,
               async () => {
                 try {
-                  await DB.deleteActivityLog("quiz_submission", sub.id);
+                  markQuizDismissedInMemory(sub.quizId, sub.studentId);
+                  await DB.deleteActivityLog("quiz_submission", sub.id, { quizId: sub.quizId, studentId: sub.studentId });
                   state.quizSubmissions = (state.quizSubmissions || []).filter((x) => x.id !== sub.id);
                   render();
                   showToast("Data aktivitas soal berhasil dihapus permanen.", "success");
@@ -5260,7 +5293,7 @@
   function computeClassLeaderboard(className) {
     const cls = (className || "").toUpperCase();
     const students = state.users.filter((u) => u.role === "siswa" && (u.kelas || "").toUpperCase() === cls);
-    const subs = state.quizSubmissions.filter((s) => (s.targetClass || s.studentClass || "").toUpperCase() === cls && s.score !== null && s.score !== undefined);
+    const subs = state.quizSubmissions.filter((s) => (s.targetClass || s.studentClass || "").toUpperCase() === cls && s.score !== null && s.score !== undefined && !isDismissedLateSubmission(s));
     const prestasiDocs = (state.prestasi || []).filter((p) => (p.kelas || "").toUpperCase() === cls);
 
     // Pastikan siswa yang punya submission atau catatan prestasi manual tetap masuk
@@ -8518,7 +8551,9 @@
           b.onclick = () => showConfirmModal("Hapus permanen data pengumpulan & nilai ini?", async () => {
             try {
               const sid = b.dataset.devDelSubm;
-              await DB.deleteActivityLog("quiz_submission", sid);
+              const subObj = (state.quizSubmissions || []).find((x) => x.id === sid);
+              if (subObj) markQuizDismissedInMemory(subObj.quizId, subObj.studentId);
+              await DB.deleteActivityLog("quiz_submission", sid, subObj || null);
               state.quizSubmissions = (state.quizSubmissions || []).filter((x) => x.id !== sid);
               render();
               showToast("Data pengumpulan & nilai dihapus permanen.", "success");
@@ -8672,7 +8707,9 @@
             const id = b.dataset.devDelActId;
             showConfirmModal("Hapus permanen data aktivitas ini?", async () => {
               try {
-                await DB.deleteActivityLog(k, id);
+                const subObj = k === "quiz_submission" ? (state.quizSubmissions || []).find((x) => x.id === id) : null;
+                if (subObj) markQuizDismissedInMemory(subObj.quizId, subObj.studentId);
+                await DB.deleteActivityLog(k, id, subObj || null);
                 if (k === "material_log") state.materialLogs = (state.materialLogs || []).filter((x) => x.id !== id);
                 else state.quizSubmissions = (state.quizSubmissions || []).filter((x) => x.id !== id);
                 render();
