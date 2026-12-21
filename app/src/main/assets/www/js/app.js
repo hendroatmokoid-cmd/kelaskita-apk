@@ -39,6 +39,7 @@
     allowedIds: [],
     schoolHeader: null,
     appVersionConfig: null,
+    githubReleaseConfig: null,
     appThemes: null,
     aiProConfig: null,
     libraryConfig: null,
@@ -300,7 +301,7 @@
 
   const APP_INFO = {
     name: APP_MODE === "guru" ? "KelasKita Guru" : (APP_MODE === "siswa" ? "KelasKita Siswa" : "KelasKita Developer"),
-    version: "2.3.7",
+    version: "2.4.0",
     creator: "Hendro Atmoko",
     address: "Kemasan RT 02 RW 03",
     postalCode: "57555",
@@ -1453,14 +1454,67 @@
     return fallbackEmoji;
   }
 
+  const GITHUB_LATEST_RELEASE_API = "https://api.github.com/repos/hendroatmokoid-cmd/kelaskita-apk/releases/latest";
+
+  function getEffectiveVersionConfig() {
+    const fsCfg = state.appVersionConfig;
+    const ghCfg = state.githubReleaseConfig;
+    if (!fsCfg) return ghCfg;
+    if (!ghCfg) return fsCfg;
+    if (window.KelasKitaUtil && window.KelasKitaUtil.isNewerVersion(ghCfg.latestVersion, fsCfg.latestVersion)) {
+      return {
+        ...fsCfg,
+        ...ghCfg,
+        downloadUrlGuru: ghCfg.downloadUrlGuru || fsCfg.downloadUrlGuru,
+        downloadUrlSiswa: ghCfg.downloadUrlSiswa || fsCfg.downloadUrlSiswa,
+        downloadUrlDeveloper: ghCfg.downloadUrlDeveloper || fsCfg.downloadUrlDeveloper
+      };
+    }
+    return fsCfg;
+  }
+
+  async function checkGithubLatestRelease() {
+    try {
+      const res = await fetch(GITHUB_LATEST_RELEASE_API, {
+        headers: { Accept: "application/vnd.github+json" }
+      });
+      if (!res.ok) return null;
+      const data = await res.json();
+      const rawTag = String(data && data.tag_name || "").trim();
+      const ver = rawTag.replace(/^v/i, "");
+      if (!/^\d+\.\d+\.\d+/.test(ver)) return null;
+
+      const assets = Array.isArray(data.assets) ? data.assets : [];
+      const findUrl = (name, fallback) => {
+        const hit = assets.find((a) => a && a.name && a.name.toLowerCase() === name.toLowerCase());
+        return (hit && hit.browser_download_url) || fallback;
+      };
+
+      const ghCfg = {
+        latestVersion: ver,
+        downloadUrlGuru: findUrl("KelasKita-Guru.apk", "https://github.com/hendroatmokoid-cmd/kelaskita-apk/releases/latest/download/KelasKita-Guru.apk"),
+        downloadUrlSiswa: findUrl("KelasKita-Siswa.apk", "https://github.com/hendroatmokoid-cmd/kelaskita-apk/releases/latest/download/KelasKita-Siswa.apk"),
+        downloadUrlDeveloper: findUrl("KelasKita-Developer.apk", "https://github.com/hendroatmokoid-cmd/kelaskita-apk/releases/latest/download/KelasKita-Developer.apk"),
+        releaseNotes: String(data.name || `Pembaruan otomatis tersedia (v${ver})`).trim()
+      };
+      state.githubReleaseConfig = ghCfg;
+      if (hasNewUpdate() && !isEditingActive()) {
+        render();
+      }
+      return ghCfg;
+    } catch (e) {
+      return null;
+    }
+  }
+
   function hasNewUpdate() {
-    const cfg = state.appVersionConfig;
+    const cfg = getEffectiveVersionConfig();
     if (!cfg || !cfg.latestVersion || !window.KelasKitaUtil) return false;
     return window.KelasKitaUtil.isNewerVersion(cfg.latestVersion, APP_INFO.version);
   }
 
   function triggerAppUpdateDownload() {
-    const cfg = state.appVersionConfig;
+    const cfg = getEffectiveVersionConfig();
     const targetUrl = cfg && (
       APP_MODE === "guru" ? (cfg.downloadUrlGuru || cfg.downloadUrl)
       : (APP_MODE === "developer" ? (cfg.downloadUrlDeveloper || cfg.downloadUrl)
@@ -1479,7 +1533,7 @@
 
   function renderUpdateBannerHtml() {
     if (!hasNewUpdate()) return "";
-    const cfg = state.appVersionConfig;
+    const cfg = getEffectiveVersionConfig();
     return `
       <div class="update-banner">
         <h4>🚀 Update tersedia!, silahkan perbarui aplikasi anda.</h4>
@@ -9498,6 +9552,9 @@
       state.libraryConfig = libCfg;
       applyAppTheme();
     } catch (e) {}
+
+    // Cek rilis terbaru GitHub secara otomatis (agar Guru, Siswa & Developer langsung dapat notif update tanpa input manual!)
+    checkGithubLatestRelease();
 
     startPendingApprovalWatcher();
 
