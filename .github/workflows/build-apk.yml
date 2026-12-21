@@ -50,7 +50,18 @@ jobs:
             echo "Menggunakan signing keystore permanen yang sudah tersimpan (release.jks)."
           fi
 
+      - name: Compute Automatic Version Name
+        id: ver
+        run: |
+          AUTO_VER="2.4.${GITHUB_RUN_NUMBER}"
+          echo "version=${AUTO_VER}" >> "$GITHUB_OUTPUT"
+          echo "Auto-version untuk build ini: v${AUTO_VER}"
+          # Sinkronkan APP_INFO.version di app.js agar persis sama dengan tag Release GitHub
+          sed -i "s/version: \"[0-9]\+\.[0-9]\+\.[0-9]\+\"/version: \"${AUTO_VER}\"/" app/src/main/assets/www/js/app.js
+
       - name: Build 3 Signed Release APKs (Guru, Siswa, Developer)
+        env:
+          APP_VERSION_NAME: ${{ steps.ver.outputs.version }}
         run: gradle assembleGuruRelease assembleSiswaRelease assembleDeveloperRelease --no-daemon
 
       - name: Prepare 3 APK Files
@@ -70,16 +81,17 @@ jobs:
             KelasKita-Developer.apk
           retention-days: 90
 
-      - name: Publish Direct Download Release (Guru & Siswa Public APKs)
+      - name: Publish Direct Download Release (Guru, Siswa & Developer APKs)
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.3.7
-          name: KelasKita Suite v2.3.7 (Guru & Siswa MTs)
+          tag_name: v${{ steps.ver.outputs.version }}
+          name: KelasKita Suite v${{ steps.ver.outputs.version }} (Guru, Siswa & Developer MTs)
           body: |
-            **KelasKita Suite v2.3.7 — Khusus MTs + Perpustakaan Digital, Sewa Buku & Pembayaran BCA/GoPay/OVO/DANA**
-            1. **`KelasKita-Guru.apk`** — Aplikasi khusus Guru MTs (buat materi/soal 1 lembar Word, daftar siswa & nilai per kelas, setujui siswa, & fitur AI Pro Chat + TTS).
-            2. **`KelasKita-Siswa.apk`** — Aplikasi khusus Siswa MTs (game soal anti-curang, cek jawaban salah, & prestasi PDF).
-            *(Catatan: `KelasKita-Developer.apk` hanya tersedia secara privat di tab Actions Artifact untuk pengembang.)*
+            **KelasKita Suite v${{ steps.ver.outputs.version }} — Rilis Otomatis (Auto-Update Aktif)**
+            1. **`KelasKita-Guru.apk`** — Aplikasi khusus Guru MTs (materi/soal 1 lembar Word, auto-fit tabel layar HP, detail aktivitas, edit prestasi per siswa, pengumuman pop-up, & AI Pro).
+            2. **`KelasKita-Siswa.apk`** — Aplikasi khusus Siswa MTs (materi auto-fit layar HP, game soal anti-curang, prestasi PDF, perpustakaan QRIS Tripay, & pop-up pengumuman).
+            3. **`KelasKita-Developer.apk`** — Aplikasi khusus Developer (auto-update otomatis 1 klik, kontrol penuh aktivitas, prestasi, pengumuman pop-up, & QRIS Tripay — tetap terkunci autentikasi akun Developer).
           files: |
             KelasKita-Guru.apk
             KelasKita-Siswa.apk
+            KelasKita-Developer.apk
