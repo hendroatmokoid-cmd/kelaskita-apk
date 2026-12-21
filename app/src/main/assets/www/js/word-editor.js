@@ -81,6 +81,152 @@
 
   global.KelasKitaBuildVideoHtml = buildVideoEmbedHtml;
 
+  // ================= AUTO-FIT KONTEN & TABEL PAS LAYAR HP (TANPA GESER KIRI-KANAN) =================
+  function getTableColCount(tbl) {
+    let maxCols = 0;
+    const rows = tbl.querySelectorAll("tr");
+    rows.forEach((tr) => {
+      let c = 0;
+      Array.from(tr.children).forEach((cell) => {
+        if (cell.tagName === "TD" || cell.tagName === "TH") {
+          c += Math.max(1, parseInt(cell.getAttribute("colspan"), 10) || 1);
+        }
+      });
+      if (c > maxCols) maxCols = c;
+    });
+    return maxCols;
+  }
+
+  function normalizeElementForMobile(rootEl) {
+    if (!rootEl) return;
+    // Bersihkan inline width/min-width/nowrap yang bikin teks/tabel meluber keluar layar HP
+    rootEl.querySelectorAll("*").forEach((el) => {
+      if (!el || !el.style) return;
+      if (el.classList.contains("kk-autofit-scale-wrap") || el.classList.contains("kk-autofit-scale-inner")) return;
+      const tag = el.tagName;
+      if (tag === "TABLE" || tag === "TD" || tag === "TH" || tag === "DIV" || tag === "P" || tag === "SPAN" || tag === "PRE" || tag === "CODE" || tag === "IMG") {
+        if (el.style.minWidth) el.style.minWidth = "";
+        if (el.style.whiteSpace && el.style.whiteSpace.toLowerCase().includes("nowrap")) {
+          el.style.whiteSpace = "normal";
+        }
+        const w = (el.style.width || "").trim();
+        if (w && /px$/i.test(w)) {
+          const px = parseFloat(w);
+          if (!isNaN(px) && px > 280) el.style.width = "100%";
+        }
+        if (el.hasAttribute("width")) {
+          const attrW = parseFloat(el.getAttribute("width"));
+          if (!isNaN(attrW) && attrW > 280) el.removeAttribute("width");
+        }
+      }
+      if (tag === "COL" || tag === "COLGROUP") {
+        el.removeAttribute("width");
+        if (el.style.width) el.style.width = "";
+      }
+    });
+
+    // Atur kelas kepadatan tabel berdasarkan jumlah kolom
+    rootEl.querySelectorAll("table").forEach((tbl) => {
+      const cols = getTableColCount(tbl);
+      tbl.classList.remove("kk-table-compact", "kk-table-dense");
+      tbl.style.width = "100%";
+      tbl.style.maxWidth = "100%";
+      tbl.style.tableLayout = "fixed";
+      if (cols >= 9) {
+        tbl.classList.add("kk-table-dense");
+      } else if (cols >= 6) {
+        tbl.classList.add("kk-table-compact");
+      }
+    });
+  }
+
+  function fitRichContentToMobile(scopeEl) {
+    const scope = scopeEl || document;
+    const containers = [];
+    if (scope.matches && scope.matches(".doc-reader, .book-reader-page, .announcement-body")) {
+      containers.push(scope);
+    }
+    if (scope.querySelectorAll) {
+      scope.querySelectorAll(".doc-reader, .book-reader-page, .announcement-body").forEach((el) => containers.push(el));
+    }
+
+    containers.forEach((box) => {
+      normalizeElementForMobile(box);
+      const availW = box.clientWidth;
+      if (!availW || availW < 120) return;
+
+      // Jika masih ada tabel sangat ekstrem (misal 15+ kolom) yang scrollWidth > availW, scale proporsional pas layar HP!
+      box.querySelectorAll("table").forEach((tbl) => {
+        // Lepas scale lama dulu untuk ukur ulang akurat
+        const parentInner = tbl.parentElement && tbl.parentElement.classList.contains("kk-autofit-scale-inner") ? tbl.parentElement : null;
+        if (parentInner) {
+          parentInner.style.transform = "";
+          parentInner.style.width = "";
+          if (parentInner.parentElement && parentInner.parentElement.classList.contains("kk-autofit-scale-wrap")) {
+            parentInner.parentElement.style.height = "";
+          }
+        }
+        const tblW = tbl.scrollWidth;
+        if (tblW > availW + 2) {
+          let wrap, inner;
+          if (parentInner && parentInner.parentElement && parentInner.parentElement.classList.contains("kk-autofit-scale-wrap")) {
+            inner = parentInner;
+            wrap = parentInner.parentElement;
+          } else {
+            wrap = document.createElement("div");
+            wrap.className = "kk-autofit-scale-wrap";
+            inner = document.createElement("div");
+            inner.className = "kk-autofit-scale-inner";
+            tbl.parentNode.insertBefore(wrap, tbl);
+            inner.appendChild(tbl);
+            wrap.appendChild(inner);
+          }
+          const ratio = Math.max(0.45, Math.min(1, (availW - 2) / tblW));
+          inner.style.width = `${tblW}px`;
+          inner.style.transform = `scale(${ratio})`;
+          const rawH = inner.offsetHeight || tbl.offsetHeight || 0;
+          if (rawH > 0) wrap.style.height = `${Math.ceil(rawH * ratio) + 2}px`;
+        }
+      });
+    });
+  }
+
+  global.KelasKitaFitMobile = fitRichContentToMobile;
+
+  // Otomatis jalankan fitRichContentToMobile setiap kali konten dokumen baru dirender atau layar di-resize
+  let fitRaf = null;
+  let isFittingMobile = false;
+  function scheduleGlobalMobileFit() {
+    if (fitRaf) cancelAnimationFrame(fitRaf);
+    fitRaf = requestAnimationFrame(() => {
+      fitRaf = null;
+      isFittingMobile = true;
+      try {
+        fitRichContentToMobile(document);
+      } finally {
+        setTimeout(() => { isFittingMobile = false; }, 0);
+      }
+    });
+  }
+  if (typeof window !== "undefined") {
+    window.addEventListener("resize", scheduleGlobalMobileFit);
+    document.addEventListener("DOMContentLoaded", () => {
+      scheduleGlobalMobileFit();
+      if (typeof MutationObserver !== "undefined") {
+        const obs = new MutationObserver((mutations) => {
+          if (isFittingMobile) return;
+          for (const m of mutations) {
+            if (m.addedNodes && m.addedNodes.length) {
+              scheduleGlobalMobileFit();
+              break;
+            }
+          }
+        });
+        obs.observe(document.body, { childList: true, subtree: true });
+      }
+    });
+  }
+
   class WordEditor {
     constructor(containerEl, options = {}) {
       this.container = typeof containerEl === "string" ? document.querySelector(containerEl) : containerEl;
@@ -111,6 +257,7 @@
             <div class="we-tab-spacer"></div>
             <button type="button" class="we-mini-btn" data-action="undo" title="Undo (Ctrl+Z)">↶</button>
             <button type="button" class="we-mini-btn" data-action="redo" title="Redo (Ctrl+Y)">↷</button>
+            <button type="button" class="we-mini-btn" data-action="fit-mobile" title="Sesuaikan Pas Layar HP">📱</button>
             <button type="button" class="we-mini-btn" data-action="fullscreen" title="Layar Penuh">⛶</button>
           </div>` : ""}
 
@@ -173,6 +320,7 @@
               <button type="button" class="we-btn" data-action="pick-image" title="Sisipkan Gambar">🖼️</button>
               <button type="button" class="we-btn" data-action="toggle-video" title="Sisipkan Video (URL)">🎬</button>
               <button type="button" class="we-btn" data-action="toggle-table" title="Sisipkan Tabel">⊞</button>
+              <button type="button" class="we-btn" data-action="fit-mobile" title="Sesuaikan Pas Layar HP">📱</button>
             </div>` : ""}
           </div>
 
@@ -210,6 +358,7 @@
               <button type="button" class="we-btn we-btn-label" data-action="paper-grid">Kotak Math</button>
             </div>
             <div class="we-group">
+              <button type="button" class="we-btn we-btn-label" data-action="fit-mobile">📱 Pas Layar HP</button>
               <button type="button" class="we-btn we-btn-label" data-action="print-doc">🖨️ Cetak / PDF</button>
             </div>
           </div>` : ""}
@@ -284,6 +433,12 @@
 
           <input type="file" accept="image/*" class="we-file-input hidden" />
 
+          <!-- NOTICE PERINGATAN LEBAR LAYAR HP -->
+          <div class="we-overflow-notice hidden" role="status">
+            <div class="we-ov-msg">⚠️ Konten atau tabel terdeteksi melebihi lebar layar HP.</div>
+            <button type="button" class="btn btn-xs btn-warning" data-action="fit-mobile">✨ Sesuaikan Otomatis Pas Layar HP</button>
+          </div>
+
           <!-- LEMBAR DOKUMEN -->
           <div class="we-canvas-wrap">
             <div class="we-page paper-white" contenteditable="true"
@@ -303,6 +458,8 @@
       this.pageEl = this.root.querySelector(".we-page");
       this.fileInput = this.root.querySelector(".we-file-input");
       this.wordCountEl = this.root.querySelector(".we-wordcount");
+      this.overflowNoticeEl = this.root.querySelector(".we-overflow-notice");
+      this._overflowTimer = null;
 
       if (this.options.initialHtml) {
         this.pageEl.innerHTML = this.options.initialHtml;
@@ -310,6 +467,7 @@
 
       this._bindEvents();
       this._updateStats();
+      this._scheduleOverflowCheck();
     }
 
     _saveSelection() {
@@ -361,6 +519,12 @@
       this.pageEl.addEventListener("keyup", () => { this._saveSelection(); this._triggerChange(); });
       this.pageEl.addEventListener("mouseup", () => this._saveSelection());
       this.pageEl.addEventListener("input", () => this._triggerChange());
+      this.pageEl.addEventListener("paste", () => {
+        setTimeout(() => {
+          this._checkMobileOverflow(true);
+          this._triggerChange();
+        }, 60);
+      });
 
       // Ribbon Tabs
       this.root.querySelectorAll(".we-tab").forEach((tab) => {
@@ -396,7 +560,9 @@
           const act = btn.dataset.action;
           if (act === "undo") this._exec("undo");
           else if (act === "redo") this._exec("redo");
-          else if (act === "fullscreen") {
+          else if (act === "fit-mobile") {
+            this.fitToMobileWidth();
+          } else if (act === "fullscreen") {
             this.isFullscreen = !this.isFullscreen;
             this.root.classList.toggle("we-fullscreen", this.isFullscreen);
           } else if (act === "toggle-color") this._togglePopover("color");
@@ -528,6 +694,95 @@
       });
     }
 
+    _scheduleOverflowCheck() {
+      if (this._overflowTimer) clearTimeout(this._overflowTimer);
+      this._overflowTimer = setTimeout(() => this._checkMobileOverflow(false), 140);
+    }
+
+    _checkMobileOverflow(afterPaste = false) {
+      if (!this.pageEl || !this.overflowNoticeEl) return false;
+      const pageW = this.pageEl.clientWidth || 320;
+      const scrollW = this.pageEl.scrollWidth || 0;
+      let reasons = [];
+
+      if (scrollW > pageW + 3) {
+        reasons.push(`Konten melebar (${scrollW}px > batas layar ${pageW}px)`);
+      }
+
+      // Cek tabel yang punya banyak kolom (>=6) tanpa kelas responsif atau meluber
+      const tables = this.pageEl.querySelectorAll("table");
+      tables.forEach((tbl) => {
+        const cols = getTableColCount(tbl);
+        const needDense = cols >= 9 && !tbl.classList.contains("kk-table-dense");
+        const needCompact = cols >= 6 && cols < 9 && !tbl.classList.contains("kk-table-compact");
+        if (tbl.scrollWidth > pageW + 2 || needDense || needCompact) {
+          reasons.push(`Tabel ${cols} kolom perlu dipadatkan agar pas layar HP`);
+        }
+      });
+
+      // Cek elemen hasil copy-paste dengan lebar fixed / nowrap
+      let hasWideInline = false;
+      this.pageEl.querySelectorAll("[style]").forEach((el) => {
+        const w = (el.style.width || "").trim();
+        const mw = (el.style.minWidth || "").trim();
+        const ws = (el.style.whiteSpace || "").toLowerCase();
+        if ((w && /px$/i.test(w) && parseFloat(w) > pageW) || (mw && parseFloat(mw) > pageW) || ws.includes("nowrap")) {
+          hasWideInline = true;
+        }
+      });
+      if (hasWideInline) reasons.push("Ada teks/kotak dengan lebar tetap dari hasil tempel");
+
+      const uniqueReasons = Array.from(new Set(reasons));
+      if (uniqueReasons.length > 0) {
+        const msgEl = this.overflowNoticeEl.querySelector(".we-ov-msg");
+        const btnEl = this.overflowNoticeEl.querySelector('[data-action="fit-mobile"]');
+        if (msgEl) {
+          msgEl.innerHTML = `<b>⚠️ Peringatan Margin Layar HP:</b> ${uniqueReasons[0]}. Klik tombol di samping agar otomatis pas layar HP tanpa geser kiri-kanan!`;
+        }
+        if (btnEl) btnEl.classList.remove("hidden");
+        this.overflowNoticeEl.classList.remove("hidden", "is-ok");
+        return true;
+      }
+
+      if (!afterPaste && !this.overflowNoticeEl.classList.contains("is-ok")) {
+        this.overflowNoticeEl.classList.add("hidden");
+      }
+      return false;
+    }
+
+    fitToMobileWidth() {
+      if (!this.pageEl) return;
+      normalizeElementForMobile(this.pageEl);
+      this._triggerChange();
+
+      if (this.overflowNoticeEl) {
+        const stillOverflow = this.pageEl.scrollWidth > (this.pageEl.clientWidth || 320) + 3;
+        const msgEl = this.overflowNoticeEl.querySelector(".we-ov-msg");
+        const btnEl = this.overflowNoticeEl.querySelector('[data-action="fit-mobile"]');
+        if (stillOverflow) {
+          if (msgEl) {
+            msgEl.innerHTML = `<b>ℹ️ Tabel/Teks Sangat Lebar:</b> Sudah dipadatkan maksimal &amp; akan otomatis diperkecil proporsional saat dibuka di layar HP siswa.`;
+          }
+          if (btnEl) btnEl.classList.add("hidden");
+          this.overflowNoticeEl.classList.remove("hidden");
+          this.overflowNoticeEl.classList.add("is-ok");
+        } else {
+          if (msgEl) {
+            msgEl.innerHTML = `<b>✅ Pas Layar HP!</b> Teks dan tabel sudah disesuaikan otomatis agar nyaman dibaca tanpa geser kanan-kiri.`;
+          }
+          if (btnEl) btnEl.classList.add("hidden");
+          this.overflowNoticeEl.classList.remove("hidden");
+          this.overflowNoticeEl.classList.add("is-ok");
+        }
+        setTimeout(() => {
+          if (this.overflowNoticeEl && this.overflowNoticeEl.classList.contains("is-ok")) {
+            this.overflowNoticeEl.classList.add("hidden");
+            this.overflowNoticeEl.classList.remove("is-ok");
+          }
+        }, 3800);
+      }
+    }
+
     _updateStats() {
       if (!this.wordCountEl) return;
       const text = (this.pageEl.innerText || "").trim();
@@ -538,6 +793,7 @@
 
     _triggerChange() {
       this._updateStats();
+      this._scheduleOverflowCheck();
       if (this.options.onChange) this.options.onChange(this.getHtml());
     }
 
@@ -548,6 +804,7 @@
     setHtml(html) {
       this.pageEl.innerHTML = html || "";
       this._updateStats();
+      this._scheduleOverflowCheck();
     }
 
     getText() {

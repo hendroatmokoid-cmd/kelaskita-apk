@@ -407,7 +407,7 @@
         <th>Nama Lengkap Siswa</th>
         <th style="width:80px;">Soal Selesai</th>
         <th style="width:85px;">Rata-Rata</th>
-        <th style="width:130px;">Predikat</th>
+        <th style="width:130px;">Predikat &amp; Catatan</th>
       </tr>
     </thead>
     <tbody>
@@ -415,10 +415,10 @@
         <tr class="${idx === 0 ? "rank-1" : ""}">
           <td class="center"><b>${idx + 1}</b></td>
           <td class="center">${escHtml(r.nisn)}</td>
-          <td>${escHtml(r.namaLengkap)}</td>
+          <td>${escHtml(r.namaLengkap)}${r.badgeLabel ? `<br/><small style="color:#92400E;font-weight:bold;">${escHtml(r.badgeLabel)}</small>` : ""}</td>
           <td class="center">${r.completedCount}</td>
           <td class="center"><b>${r.avgScore}</b></td>
-          <td class="center">${escHtml(KelasKitaUtil.getPredikat(r.avgScore))}</td>
+          <td class="center">${escHtml(KelasKitaUtil.getPredikat(r.avgScore))}${r.achievementNote ? `<br/><small style="color:#334155;">${escHtml(r.achievementNote)}</small>` : ""}</td>
         </tr>
       `).join("")}
     </tbody>

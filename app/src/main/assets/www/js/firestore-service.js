@@ -34,7 +34,9 @@
     "payments",
     "api_key_pool",
     "library_books",
-    "library_unlocks"
+    "library_unlocks",
+    "prestasi",
+    "announcements"
   ];
 
   // Akun khusus developer (TIDAK ditampilkan di halaman login aplikasi)
@@ -560,7 +562,11 @@
         ewalletHolder: "Hendro Atmoko",
         waNumber: "085725157969",
         defaultAiDays: 30,
-        defaultNotifDays: 30
+        defaultNotifDays: 30,
+        tripayEnabled: false,
+        tripayWorkerUrl: "https://pay.mediakemasan.web.id",
+        tripayQrisForBooks: true,
+        tripayQrisForPro: false
       };
       if (!doc) return defaults;
       return {
@@ -572,7 +578,8 @@
         gopayNumber: (doc.gopayNumber || "").trim() || defaults.gopayNumber,
         ovoNumber: (doc.ovoNumber || "").trim() || defaults.ovoNumber,
         danaNumber: (doc.danaNumber || "").trim() || defaults.danaNumber,
-        ewalletHolder: (doc.ewalletHolder || "").trim() || defaults.ewalletHolder
+        ewalletHolder: (doc.ewalletHolder || "").trim() || defaults.ewalletHolder,
+        tripayWorkerUrl: (doc.tripayWorkerUrl || "").trim() || defaults.tripayWorkerUrl
       };
     }
 
@@ -596,6 +603,10 @@
         waNumber: (data.waNumber || "").trim(),
         defaultAiDays: Math.max(1, parseInt(data.defaultAiDays, 10) || 30),
         defaultNotifDays: Math.max(1, parseInt(data.defaultNotifDays, 10) || 30),
+        tripayEnabled: !!data.tripayEnabled,
+        tripayWorkerUrl: (data.tripayWorkerUrl || "https://pay.mediakemasan.web.id").trim().replace(/\/+$/, ""),
+        tripayQrisForBooks: data.tripayQrisForBooks !== undefined ? !!data.tripayQrisForBooks : true,
+        tripayQrisForPro: !!data.tripayQrisForPro,
         updatedAt: this.nowISO()
       });
     }
@@ -1741,7 +1752,8 @@
         "quizzes",
         "material_logs",
         "quiz_submissions",
-        "notifications"
+        "notifications",
+        "prestasi"
       ];
       this._enforcedSubIds.clear();
 
@@ -1776,7 +1788,9 @@
         "quiz_submissions",
         "notifications",
         "payments",
-        "api_key_pool"
+        "api_key_pool",
+        "prestasi",
+        "announcements"
       ];
 
       if (this.mode === "cloud" && this.db) {
@@ -2022,14 +2036,19 @@
         let createdWarnings = 0;
 
         for (const quiz of sentQuizzes) {
+          if (quiz.skipLateEnforcement) continue;
           const deadlineMs = new Date(quiz.deadlineAt).getTime();
           if (nowMs <= deadlineMs) continue;
 
+          const dismissedIds = new Set(
+            Array.isArray(quiz.dismissedLateStudentIds) ? quiz.dismissedLateStudentIds : []
+          );
           const classStudents = students.filter(
             (s) => (s.kelas || "").toUpperCase() === (quiz.targetClass || "").toUpperCase()
           );
 
           for (const student of classStudents) {
+            if (dismissedIds.has(student.id)) continue;
             const subId = `qsub_${quiz.id}_${student.id}`;
             if (this._enforcedSubIds.has(subId)) continue;
             const existing = submissions.find((sub) => sub.id === subId);
@@ -2084,6 +2103,285 @@
       } finally {
         this._enforcingDeadlines = false;
       }
+    }
+
+    // ================= PRESTASI SISWA (EDIT PER SISWA, TAMBAH & RESET PERMANEN) =================
+
+    async savePrestasiRecord(data) {
+      const studentId = sanitizeId(data.studentId || data.id || this.generateId("prs"));
+      if (!studentId) throw new Error("ID siswa untuk prestasi wajib diisi.");
+      const kelas = String(data.kelas || "").trim().toUpperCase();
+      if (!kelas) throw new Error("Kelas siswa wajib diisi.");
+
+      const rawOverride = data.overrideScore;
+      const hasOverride = rawOverride !== "" && rawOverride !== null && rawOverride !== undefined && !isNaN(Number(rawOverride));
+      const overrideScore = hasOverride ? Math.max(0, Math.min(100, Math.round(Number(rawOverride)))) : null;
+
+      const rawCount = data.completedCountOverride;
+      const hasCount = rawCount !== "" && rawCount !== null && rawCount !== undefined && !isNaN(Number(rawCount));
+      const completedCountOverride = hasCount ? Math.min(10000, Math.max(0, parseInt(rawCount, 10) || 0)) : null;
+
+      const bonusPoints = Math.max(-100, Math.min(100, Math.round(Number(data.bonusPoints) || 0)));
+
+      return this.setDoc("prestasi", studentId, {
+        studentId,
+        studentNisn: String(data.studentNisn || "-").trim().slice(0, 64),
+        studentName: (String(data.studentName || "").trim() || "Siswa").slice(0, 120),
+        kelas: kelas.slice(0, 32),
+        overrideScore,
+        bonusPoints,
+        completedCountOverride,
+        badgeLabel: String(data.badgeLabel || "").trim().slice(0, 60),
+        achievementNote: String(data.achievementNote || "").trim().slice(0, 240),
+        isManualEntry: !!data.isManualEntry,
+        updatedBy: String(data.updatedBy || "").trim(),
+        updatedByRole: String(data.updatedByRole || "").trim(),
+        updatedAt: this.nowISO()
+      });
+    }
+
+    async deletePrestasiRecord(docId) {
+      if (!docId) return false;
+      return this.deleteDoc("prestasi", docId);
+    }
+
+    async resetStudentPrestasi(studentId, { clearQuizScores = true, clearPrestasiDoc = true } = {}) {
+      if (!studentId) throw new Error("ID siswa tidak valid.");
+      let deletedCount = 0;
+
+      if (clearPrestasiDoc) {
+        try {
+          await this.deleteDoc("prestasi", studentId);
+          deletedCount++;
+        } catch (e) {}
+      }
+
+      if (clearQuizScores) {
+        const allSubs = await this.getAll("quiz_submissions");
+        const mine = allSubs.filter((s) => s.studentId === studentId);
+        const affectedQuizIds = Array.from(new Set(mine.map((s) => s.quizId).filter(Boolean)));
+        if (this.mode === "cloud" && this.db) {
+          for (let i = 0; i < mine.length; i += 400) {
+            const batch = this.db.batch();
+            mine.slice(i, i + 400).forEach((s) => batch.delete(this.db.collection("quiz_submissions").doc(s.id)));
+            await batch.commit();
+          }
+          deletedCount += mine.length;
+        } else {
+          const remaining = allSubs.filter((s) => s.studentId !== studentId);
+          this._writeLocalCollection("quiz_submissions", remaining);
+          deletedCount += mine.length;
+          this._broadcastChange("quiz_submissions");
+        }
+        mine.forEach((s) => this._enforcedSubIds.add(s.id));
+        for (const qid of affectedQuizIds) {
+          await this._markLateEnforcementDismissed(qid, [studentId]);
+        }
+      }
+
+      return { deletedCount };
+    }
+
+    async resetAllPrestasi({ className = null, clearQuizScores = true, clearPrestasiDocs = true } = {}) {
+      const targetCls = className ? String(className).trim().toUpperCase() : null;
+      let deletedCount = 0;
+
+      const wipeCollection = async (colName, matchFn) => {
+        const docs = await this.getAll(colName);
+        const toDelete = targetCls ? docs.filter(matchFn) : docs;
+        if (!toDelete.length) return 0;
+
+        if (this.mode === "cloud" && this.db) {
+          for (let i = 0; i < toDelete.length; i += 400) {
+            const batch = this.db.batch();
+            toDelete.slice(i, i + 400).forEach((d) => batch.delete(this.db.collection(colName).doc(d.id)));
+            await batch.commit();
+          }
+        } else {
+          const delIds = new Set(toDelete.map((d) => d.id));
+          const remaining = docs.filter((d) => !delIds.has(d.id));
+          this._writeLocalCollection(colName, remaining);
+          this._broadcastChange(colName);
+        }
+        return toDelete.length;
+      };
+
+      if (clearPrestasiDocs) {
+        deletedCount += await wipeCollection("prestasi", (d) => (d.kelas || "").toUpperCase() === targetCls);
+      }
+      if (clearQuizScores) {
+        const allSubs = await this.getAll("quiz_submissions");
+        const toDelSubs = targetCls
+          ? allSubs.filter((s) => ((s.targetClass || s.studentClass || "").toUpperCase() === targetCls))
+          : allSubs;
+        const quizMap = new Map();
+        toDelSubs.forEach((s) => {
+          this._enforcedSubIds.add(s.id);
+          if (s.quizId && s.studentId) {
+            if (!quizMap.has(s.quizId)) quizMap.set(s.quizId, []);
+            quizMap.get(s.quizId).push(s.studentId);
+          }
+        });
+        deletedCount += await wipeCollection("quiz_submissions", (s) => ((s.targetClass || s.studentClass || "").toUpperCase() === targetCls));
+        for (const [qid, sids] of quizMap.entries()) {
+          await this._markLateEnforcementDismissed(qid, sids);
+        }
+      }
+      return { deletedCount };
+    }
+
+    // ================= PENGUMUMAN POP-UP LAYER PALING ATAS (GURU & DEVELOPER) =================
+
+    async saveAnnouncement(data) {
+      const role = String(data.createdByRole || "").toLowerCase();
+      if (role !== "guru" && role !== "developer") {
+        throw new Error("Hanya Guru dan Developer yang berhak membuat atau mengubah pengumuman.");
+      }
+
+      const id = data.id || this.generateId("ann");
+      const isGuru = role === "guru";
+      const targetUserIds = Array.isArray(data.targetUserIds)
+        ? Array.from(new Set(data.targetUserIds.map((x) => String(x || "").trim()).filter(Boolean)))
+        : [];
+      const targetClasses = Array.isArray(data.targetClasses)
+        ? Array.from(new Set(data.targetClasses.map((x) => String(x || "").trim().toUpperCase()).filter(Boolean)))
+        : [];
+
+      const targetAllGuru = isGuru ? false : !!data.targetAllGuru;
+      const targetAllSiswa = !!data.targetAllSiswa;
+
+      const targetRoles = isGuru
+        ? ["siswa"]
+        : Array.from(new Set([
+            ...(targetAllGuru ? ["guru"] : []),
+            ...(targetAllSiswa ? ["siswa"] : []),
+            ...(Array.isArray(data.targetRoles) ? data.targetRoles.filter((r) => r === "guru" || r === "siswa") : [])
+          ]));
+
+      const nowIso = this.nowISO();
+      const payload = {
+        title: (String(data.title || "").trim() || "Pengumuman Penting").slice(0, 200),
+        contentType: data.contentType === "html" ? "html" : "text",
+        content: String(data.content || "").slice(0, 50000),
+        active: data.active !== undefined ? !!data.active : true,
+        createdByRole: role,
+        createdById: String(data.createdById || "").trim(),
+        createdByName: String(data.createdByName || (isGuru ? "Guru" : "Developer KelasKita")).trim(),
+        targetRoles,
+        targetAllGuru,
+        targetAllSiswa,
+        targetClasses,
+        targetUserIds,
+        createdAt: data.createdAt || nowIso,
+        updatedAt: nowIso
+      };
+
+      return this.setDoc("announcements", id, payload);
+    }
+
+    async toggleAnnouncementActive(id, active) {
+      if (!id) throw new Error("ID pengumuman tidak valid.");
+      return this.updateDoc("announcements", id, {
+        active: !!active,
+        updatedAt: this.nowISO()
+      });
+    }
+
+    async deleteAnnouncement(id) {
+      if (!id) throw new Error("ID pengumuman tidak valid.");
+      return this.deleteDoc("announcements", id);
+    }
+
+    // ================= AKTIVITAS TERBARU CRUD (KHUSUS DEVELOPER) =================
+
+    async createActivityLog(kind, payload) {
+      const nowIso = this.nowISO();
+      if (kind === "material_log") {
+        const id = payload.id || `mlog_${sanitizeId(payload.materialId || "mat")}_${sanitizeId(payload.studentId || "stu")}_${Date.now().toString(36)}`;
+        return this.setDoc("material_logs", id, {
+          materialId: String(payload.materialId || ""),
+          materialTitle: String(payload.materialTitle || "Materi Pelajaran"),
+          subjectName: String(payload.subjectName || "Umum"),
+          targetClass: String(payload.targetClass || payload.studentClass || "").toUpperCase(),
+          studentId: String(payload.studentId || ""),
+          studentNisn: String(payload.studentNisn || "-"),
+          studentName: String(payload.studentName || "Siswa"),
+          studentClass: String(payload.studentClass || "").toUpperCase(),
+          openedAt: payload.openedAt || nowIso,
+          lastOpenedAt: payload.lastOpenedAt || payload.openedAt || nowIso,
+          openCount: Math.max(1, parseInt(payload.openCount, 10) || 1),
+          completed: !!payload.completed,
+          completedAt: payload.completed ? (payload.completedAt || nowIso) : null
+        });
+      }
+      if (kind === "quiz_submission") {
+        const id = payload.id || `qsub_${sanitizeId(payload.quizId || "quiz")}_${sanitizeId(payload.studentId || "stu")}_${Date.now().toString(36)}`;
+        const st = payload.status || "submitted";
+        const scVal = payload.score !== "" && payload.score !== null && payload.score !== undefined
+          ? Math.max(0, Math.min(100, Math.round(Number(payload.score) || 0)))
+          : (st === "in_progress" ? null : 0);
+        return this.setDoc("quiz_submissions", id, {
+          quizId: String(payload.quizId || ""),
+          quizTitle: String(payload.quizTitle || "Paket Soal"),
+          subjectName: String(payload.subjectName || "Umum"),
+          targetClass: String(payload.targetClass || payload.studentClass || "").toUpperCase(),
+          studentId: String(payload.studentId || ""),
+          studentNisn: String(payload.studentNisn || "-"),
+          studentName: String(payload.studentName || "Siswa"),
+          studentClass: String(payload.studentClass || "").toUpperCase(),
+          openedAt: payload.openedAt || nowIso,
+          submittedAt: st === "submitted" ? (payload.submittedAt || nowIso) : null,
+          penalizedAt: (st === "late_missed" || st === "disqualified") ? (payload.penalizedAt || nowIso) : null,
+          answers: payload.answers || {},
+          score: scVal,
+          maxScore: 100,
+          status: st,
+          warningIssued: !!payload.warningIssued || st === "late_missed" || st === "disqualified",
+          warningMessage: String(payload.warningMessage || "").trim(),
+          violationLogs: Array.isArray(payload.violationLogs) ? payload.violationLogs : [],
+          disqualifyCount: parseInt(payload.disqualifyCount, 10) || 0,
+          retryCount: parseInt(payload.retryCount, 10) || 0
+        });
+      }
+      throw new Error("Jenis aktivitas tidak dikenal.");
+    }
+
+    async updateActivityLog(kind, id, patch) {
+      const col = kind === "material_log" ? "material_logs" : "quiz_submissions";
+      return this.updateDoc(col, id, patch);
+    }
+
+    async _markLateEnforcementDismissed(quizId, studentIds = []) {
+      if (!quizId || !Array.isArray(studentIds) || !studentIds.length) return;
+      const cleanIds = Array.from(new Set(studentIds.filter(Boolean)));
+      cleanIds.forEach((sid) => this._enforcedSubIds.add(`qsub_${quizId}_${sid}`));
+      try {
+        const quiz = await this.getById("quizzes", quizId);
+        if (!quiz) return;
+        const merged = Array.from(new Set([
+          ...(Array.isArray(quiz.dismissedLateStudentIds) ? quiz.dismissedLateStudentIds : []),
+          ...cleanIds
+        ]));
+        await this.updateDoc("quizzes", quizId, { dismissedLateStudentIds: merged });
+      } catch (e) {}
+    }
+
+    async deleteActivityLog(kind, id) {
+      const col = kind === "material_log" ? "material_logs" : "quiz_submissions";
+      if (col === "quiz_submissions") {
+        let existing = null;
+        try { existing = await this.getById("quiz_submissions", id); } catch (e) {}
+        this._enforcedSubIds.add(id);
+        await this.deleteDoc("quiz_submissions", id);
+        if (existing && existing.quizId && existing.studentId) {
+          await this._markLateEnforcementDismissed(existing.quizId, [existing.studentId]);
+          try {
+            await this.deleteDoc("notifications", `warn_${existing.quizId}_${existing.studentId}`);
+          } catch (e) {}
+        }
+        return true;
+      }
+      return this.deleteDoc(col, id);
     }
 
     // ================= SEED DATA DEMO (MODE LOKAL) =================
